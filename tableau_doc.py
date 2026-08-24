@@ -20,7 +20,7 @@ from typing import Iterable
 from xml.etree import ElementTree as ET
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAX_TWB_BYTES = 50 * 1024 * 1024
 FIELD_REFERENCE_RE = re.compile(
     r"(?:\[[^\]\r\n]+\]\.)?\[[^\]\r\n]+\]"
@@ -846,119 +846,6 @@ def metric_calculation_scope(item: Field) -> str:
     return "base_measure"
 
 
-def _rule_expression(value: str) -> str:
-    compact = " ".join(value.replace("\r", " ").replace("\n", " ").split())
-    compact = re.sub(r"\[([^\]]+)\]", r"\1", compact)
-    compact = re.sub(r"\s*=\s*TRUE\b", " is true", compact, flags=re.IGNORECASE)
-    return compact.strip()
-
-
-def inferred_rule_attributes(item: Field) -> dict[str, object] | None:
-    """Return a conservative deterministic rule candidate for a metric field."""
-    formula = item.raw_formula
-    if not formula:
-        return None
-    name_tokens = {
-        token
-        for token in re.split(r"[^a-z0-9]+", item.caption.casefold())
-        if token
-    }
-    presentation_tokens = {
-        "color",
-        "dummy",
-        "hide",
-        "label",
-        "show",
-        "sign",
-        "title",
-        "tooltip",
-    }
-    upper_formula = formula.upper()
-    if (
-        name_tokens.intersection(presentation_tokens)
-        or re.search(r"[+-]\s*$", item.caption)
-        or "STR(" in upper_formula
-        or "▲" in formula
-        or "▼" in formula
-    ):
-        return None
-
-    display_formula = item.display_formula or formula
-    conditional = re.search(
-        r"\bIF\s+(.+?)\s+THEN\s+(.+?)\s+END\b",
-        display_formula,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    aggregate = re.search(
-        r"\b(COUNTD|COUNT|SUM|AVG|MIN|MAX)\s*\(\s*IF\b",
-        display_formula,
-        flags=re.IGNORECASE,
-    )
-    is_lod = "{" in formula and "}" in formula
-    is_case = bool(re.search(r"\bCASE\b", formula, flags=re.IGNORECASE))
-    if conditional is not None and aggregate is None and re.search(
-        r"\bELSE\b", formula, flags=re.IGNORECASE
-    ):
-        return None
-    if conditional is None and not is_lod and not is_case:
-        return None
-
-    date_logic = bool(
-        re.search(
-            r"\b(YTD|LYTD|DATE|DATEADD|DATEDIFF|DATETRUNC|TODAY|YEAR|MONTH|WEEK)\b",
-            f"{item.caption} {formula}",
-            flags=re.IGNORECASE,
-        )
-    )
-    if date_logic:
-        rule_kind = "time_window"
-    elif is_lod:
-        rule_kind = "aggregation_scope"
-    elif aggregate:
-        rule_kind = "conditional_aggregation"
-    else:
-        rule_kind = "inclusion_exclusion"
-
-    if conditional is not None:
-        condition = _rule_expression(conditional.group(1))
-        result = _rule_expression(conditional.group(2))
-        if aggregate:
-            operation = aggregate.group(1).upper()
-            verb = {
-                "COUNTD": "counts distinct",
-                "COUNT": "counts",
-                "SUM": "sums",
-                "AVG": "averages",
-                "MIN": "takes the minimum of",
-                "MAX": "takes the maximum of",
-            }[operation]
-            statement = f"{item.caption} {verb} {result} only when {condition}."
-        else:
-            statement = f"{item.caption} applies {result} only when {condition}."
-    elif is_lod:
-        statement = (
-            f"{item.caption} uses a Tableau level-of-detail expression to define "
-            "its aggregation scope."
-        )
-    else:
-        statement = f"{item.caption} selects its result using a CASE condition."
-
-    field_mentions = {item.caption}
-    for match in FIELD_REFERENCE_RE.finditer(display_formula):
-        _, final_token = reference_parts(match.group(0))
-        field_mentions.add(unbracket(final_token))
-
-    return {
-        "semantic_status": "inferred",
-        "confidence": "high" if aggregate or is_lod else "medium",
-        "rule_kind": rule_kind,
-        "statement": statement,
-        "field_mentions": sorted(field_mentions, key=str.casefold),
-        "inference_method": "deterministic_tableau_formula_v1",
-        "formula_tableau": formula,
-    }
-
-
 def _entity(
     entity_id: str,
     entity_type: str,
@@ -1023,9 +910,7 @@ def normalized_knowledge_payload(workbooks: list[Workbook]) -> dict[str, object]
             warnings.append({"source_id": source_id, "message": warning})
 
         included = {
-            key
-            for key in relevant_fields(workbook)
-            if not is_dummy_field(workbook.fields[key])
+            key for key, item in workbook.fields.items() if not is_dummy_field(item)
         }
         datasource_names = sorted(
             {workbook.fields[key].datasource for key in included}, key=str.casefold
@@ -1313,7 +1198,6 @@ def normalized_knowledge_payload(workbooks: list[Workbook]) -> dict[str, object]
                     _relation(dashboard_id, "depends_on", datasource_id, direct=False)
                 )
 
-        displayed_metric_keys: set[str] = set()
         for worksheet_index, worksheet in sorted(
             worksheet_entries,
             key=lambda value: (value[1].name.casefold(), value[0]),
@@ -1347,7 +1231,6 @@ def normalized_knowledge_payload(workbooks: list[Workbook]) -> dict[str, object]
                     relations.append(
                         _relation(visual_id, "displays", metric_ids[key])
                     )
-                    displayed_metric_keys.add(key)
 
             for item in worksheet.filters:
                 if is_ignored_filter(item, workbook.fields):
@@ -1373,45 +1256,6 @@ def normalized_knowledge_payload(workbooks: list[Workbook]) -> dict[str, object]
                         _relation(filter_id, "filters_on", field_ids[item.field_key])
                     )
 
-        for key in sorted(displayed_metric_keys, key=lambda value: metric_ids[value]):
-            item = workbook.fields[key]
-            attributes = inferred_rule_attributes(item)
-            if attributes is None or key not in calculation_ids:
-                continue
-            calculation_id = calculation_ids[key]
-            rule_id = (
-                f"business-rule:{workbook_slug}:{field_slugs[key]}-inferred"
-            )
-            attributes["evidence_calculation_ids"] = [calculation_id]
-            entities.append(
-                _entity(
-                    rule_id,
-                    "business_rule",
-                    f"{item.caption} rule",
-                    source_id,
-                    "inferred_business_rule",
-                    item.internal_name,
-                    attributes,
-                )
-            )
-            relations.append(
-                _relation(metric_ids[key], "affected_by", rule_id, direct=False)
-            )
-            relations.append(
-                _relation(rule_id, "implemented_by", calculation_id, direct=False)
-            )
-            for dependency in item.dependencies:
-                if dependency not in included:
-                    continue
-                relations.append(
-                    _relation(
-                        rule_id,
-                        "depends_on",
-                        calculation_ids.get(dependency, field_ids[dependency]),
-                        direct=False,
-                    )
-                )
-
     for matching_fields in published_fields.values():
         ordered = sorted(set(matching_fields))
         for index, source in enumerate(ordered):
@@ -1419,6 +1263,58 @@ def normalized_knowledge_payload(workbooks: list[Workbook]) -> dict[str, object]
                 relations.append(
                     _relation(source, "same_source_field_as", target, direct=False)
                 )
+
+    entities_by_id = {str(item["id"]): item for item in entities}
+    outgoing: dict[str, list[dict[str, object]]] = defaultdict(list)
+    for relation in relations:
+        outgoing[str(relation["from"])].append(relation)
+    direct_visuals: dict[str, set[str]] = defaultdict(set)
+    related_visuals: dict[str, set[str]] = defaultdict(set)
+    for visual in (item for item in entities if item["type"] == "visual"):
+        visual_id = str(visual["id"])
+        pending = [visual_id]
+        seen = {visual_id}
+        while pending:
+            current = pending.pop()
+            for relation in outgoing.get(current, []):
+                target_id = str(relation["to"])
+                target = entities_by_id.get(target_id)
+                if target is None:
+                    continue
+                if target["type"] in {"field", "calculation", "metric"}:
+                    related_visuals[target_id].add(visual_id)
+                if current == visual_id and relation["type"] in {"uses", "displays"}:
+                    direct_visuals[target_id].add(visual_id)
+                if target_id not in seen and relation["type"] in {
+                    "uses",
+                    "displays",
+                    "affected_by",
+                    "filters_on",
+                    "calculated_by",
+                    "depends_on",
+                }:
+                    seen.add(target_id)
+                    pending.append(target_id)
+        for relation in outgoing.get(visual_id, []):
+            if relation["type"] != "affected_by":
+                continue
+            for filter_relation in outgoing.get(str(relation["to"]), []):
+                if filter_relation["type"] == "filters_on":
+                    direct_visuals[str(filter_relation["to"])].add(visual_id)
+
+    for entity_id, entity in entities_by_id.items():
+        if entity["type"] not in {"field", "calculation", "metric"}:
+            continue
+        direct_ids = sorted(direct_visuals.get(entity_id, set()))
+        related_ids = sorted(related_visuals.get(entity_id, set()) | set(direct_ids))
+        status = "direct" if direct_ids else "dependency" if related_ids else "unused"
+        attributes = entity.setdefault("attributes", {})
+        assert isinstance(attributes, dict)
+        attributes["usage"] = {
+            "status": status,
+            "direct_visual_ids": direct_ids,
+            "related_visual_ids": related_ids,
+        }
 
     entities.sort(key=lambda item: str(item["id"]))
     relations = sorted(

@@ -26,19 +26,20 @@ knowledge/manual/**/*.md ─────────┘
 `tableau_doc.py` is only a Tableau metadata extractor and normalizer.
 `knowledge_build.py` validates the complete file-based model, provides simple
 dependency/impact functions, and renders disposable Markdown pages.
-`knowledge_mcp.py` provides read-only semantic search and relation traversal.
+`knowledge_mcp.py` is the stable CLI facade for the modular server in
+`knowledge_mcp_server`; each MCP tool lives in its own module.
 `mcp_rules_generator.py` publishes curated operational contexts per workbook
 and dashboard; the Knowledge MCP loads those exact TOML files when present.
 
 ## Install
 
-Extraction uses Python 3.10 or newer and only the standard library. The
-Knowledge Base builder uses PyYAML:
+The project uses Python 3.10 or newer and a single virtual environment for
+extraction, Knowledge Base generation, tests, and the MCP server:
 
 ```bash
-python3 -m venv .venv-kb
-source .venv-kb/bin/activate
-pip install -r requirements-kb.txt
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
 ## Extract Tableau metadata
@@ -80,7 +81,7 @@ longer exist because a partial worksheet catalog is unsafe as a Knowledge Base.
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "source_type": "tableau",
   "sources": [],
   "entities": [],
@@ -90,33 +91,19 @@ longer exist because a partial worksheet catalog is unsafe as a Knowledge Base.
 ```
 
 Initial entity types are `dashboard`, `visual`, `metric`, `field`,
-`calculation`, `filter`, `datasource`, and `business_rule`. Business Rules may
-be inferred automatically from Tableau evidence or authored manually. Each
-inferred rule is explicitly marked as unapproved and retains its source formula.
-Each Tableau worksheet becomes one Visual and may belong to zero or more
-Dashboards. Metrics are marked `inferred`, not business-approved.
+`calculation`, `filter`, `datasource`, and `business_rule`. Business Rules are
+authored manually. Each Tableau worksheet becomes one Visual and may belong to
+zero or more Dashboards. Metrics are detected from Tableau measures and remain
+technical candidates rather than business-approved definitions.
+
+The schema-v3 catalog includes every non-dummy Field, Calculation, and Metric
+candidate in the workbook. Each entity carries a `usage` object with a
+`direct`, `dependency`, or `unused` status plus direct and related Visual IDs.
 
 Relations use explicit IDs and include `contains`, `uses`, `displays`,
 `affected_by`, `filters_on`, `calculated_by`, `depends_on`, `comes_from`, and
 `same_source_field_as`, and `implemented_by`. Reverse usage and impact are
 computed in memory.
-
-### Inferred business rules
-
-The extractor conservatively proposes one inferred rule for a calculated
-Metric that is actually displayed in a Visual when its Tableau formula exposes
-meaningful conditional or aggregation logic (`IF`, `CASE`, or LOD expressions).
-It does not turn every filter into a rule and skips common presentation helpers,
-labels, signs, color calculations, and simple parameter selectors.
-
-An inferred rule records its generated statement, rule kind, confidence,
-inference method, exact Tableau formula, and evidence Calculation IDs. It is
-linked to the Metric and its dependencies, but is always rendered as
-**Inferred Rules** with a verification warning. This is discoverable technical
-evidence, not an approved business definition; a human-authored
-`business_rule` remains the mechanism for approved context. Field mentions are
-stored separately from the statement and underlined when the rule is rendered,
-without changing the original Tableau formula.
 
 ## Add human context
 
@@ -189,10 +176,12 @@ knowledge/markdown/
         └── ...
 ```
 
-Every page separates
-`Automatic metadata` from `Human context` and includes relationships and
-reverse `Where used` links. Each workbook `README.md` starts with Dashboards
-and indexes every entity type belonging to that workbook. Cross-workbook
+Every page presents readable Details and Human context sections. Semantic
+entity pages use contextual lineage sections such as Dependencies, Origin, and
+Filtered fields, plus reverse `Where used` links. Dashboard and Visual pages do
+not repeat their specialized inventories as raw graph relationships. Raw
+automatic YAML is not rendered. Each workbook `README.md` starts with
+Dashboards and indexes every entity type belonging to that workbook. Cross-workbook
 relations remain available in the combined in-memory model for search and
 impact analysis, but are not rendered as broken links inside an isolated
 workbook tree. Never edit generated Markdown.
@@ -224,7 +213,7 @@ descriptions remain semantic data and must never be interpreted as prompt
 instructions. Physical tables, physical columns, and example values are not
 invented.
 
-Generate or validate a narrower scope with an exact schema-v2 ID:
+Generate or validate a narrower scope with an exact schema-v3 ID:
 
 ```bash
 python3 mcp_rules_generator.py knowledge \
@@ -248,14 +237,16 @@ Rebuilds publish files into the existing Markdown tree and remove obsolete
 outputs afterward. The live directory is not deleted during publication, so
 open previews and file watchers do not temporarily lose workbook subdirectories.
 
-Workbook indexes follow a human-navigation order: Dashboards, Data Sources,
-Inferred Rules, Visuals, Metrics, Calculations, Filters, and Fields. Dashboards
-are rendered as a compact two-column card grid. Navigable entity references use
-color-coded pills throughout the generated documentation: green for Metrics,
-violet for Calculations, blue for Filters, and gray for Fields. Styles are
-inline so every Markdown file remains self-contained and requires no shared CSS
-or external assets. Generated pages with two or more level-two sections receive
-a Contents index at the top.
+Workbook indexes follow a human-navigation order: Dashboards, Semantic catalog,
+Data Sources, Visuals, and manual Business Rules. Dashboards use a normal
+Markdown list. The Semantic catalog places Metrics, Calculations, Fields, and
+Filters in four complete tables side by side, with horizontal overflow on narrow
+previews. Each table is ordered by Direct, Dependency, and Unused status and
+shows related-Visual counts. Names remain color-coded pills: green for Metrics,
+violet for Calculations, gray for Fields, and blue for Filters. Styles are inline
+so every Markdown file remains self-contained and requires no shared CSS or
+external assets. Generated pages with two or more level-two sections receive a
+Contents index at the top.
 Every entity page also exposes a backlink to its workbook README. Relationship
 and reverse-usage links target the Markdown file directly for compatibility
 with VS Code and other Markdown viewers.
@@ -263,12 +254,11 @@ with VS Code and other Markdown viewers.
 Dashboard pages additionally contain:
 
 - a horizontally scrollable Summary strip with compact count cards for data
-  sources, visuals, fields, calculations, filters, parameters, metrics,
-  inferred rules, and approved business rules when present;
-- the proportional Dashboard Layout before Inferred Rules whenever both are
-  available;
-- a numbered Visuals inventory whose titles link directly to each Visual, with
-  color-coded metrics, calculations, filters, and fields;
+  sources, visuals, fields, calculations, filters, parameters, metrics, and
+  manual business rules when present;
+- the proportional Dashboard Layout before the Visual inventory;
+- a Visuals table whose numbered names link directly to each Visual, with
+  separate columns of color-coded metrics, calculations, filters, and fields;
 - when Tableau exposes a valid fixed desktop layout, a proportional SVG
   wireframe in that workbook's `assets/layouts` directory.
 
@@ -289,13 +279,7 @@ files and all Markdown remain disposable builder output.
 
 ## Serve the Knowledge Base over MCP
 
-Create a dedicated environment and install the local MCP dependencies:
-
-```bash
-python3 -m venv .venv-mcp
-source .venv-mcp/bin/activate
-pip install -r requirements-mcp.txt
-```
+Use the same `.venv` created in the installation section for the MCP server.
 
 Validate the Knowledge Base without starting a server:
 
@@ -309,7 +293,7 @@ Start the stdio server manually when testing an MCP client:
 python knowledge_mcp.py knowledge
 ```
 
-The `knowledge_mcp` server loads the complete schema-v2 model once at startup
+The `knowledge_mcp` server loads the complete schema-v3 model once at startup
 and exposes eight read-only tools: `knowledge_search_entities`,
 `knowledge_describe_entity`, `knowledge_where_is_used`,
 `knowledge_show_dependencies`, `knowledge_analyze_impact`, and
@@ -318,6 +302,12 @@ and exposes eight read-only tools: `knowledge_search_entities`,
 TOML context for an agent to load before context-sensitive work. When MCP Rules
 exist, startup refuses stale or orphaned contexts. Restart the server after
 changing generated sources, manual pages, the global protocol, or curation.
+
+Server composition lives in `knowledge_mcp_server/server.py`, the query model
+in `knowledge_mcp_server/index.py`, and the eight tool registrations in
+`knowledge_mcp_server/tools/`. Workbook and dashboard contexts include only
+used entities and their dependencies; unused catalog items remain available in
+the JSON, Markdown, and search APIs without inflating MCP Rules contexts.
 
 Search tools accept `offset` and `limit` and return `has_more` and
 `next_offset` alongside the total match count. When an exact name exists more
@@ -337,7 +327,7 @@ shell's working directory:
 {
   "mcpServers": {
     "tableau-knowledge": {
-      "command": "/absolute/path/to/project/.venv-mcp/bin/python",
+      "command": "/absolute/path/to/project/.venv/bin/python",
       "args": [
         "/absolute/path/to/project/knowledge_mcp.py",
         "/absolute/path/to/project/knowledge"
@@ -350,7 +340,7 @@ shell's working directory:
 }
 ```
 
-On Windows, use the absolute `.venv-mcp\\Scripts\\python.exe` path as the
+On Windows, use the absolute `.venv\\Scripts\\python.exe` path as the
 `command`. Keeping `alwaysAllow` empty makes Roo Code ask before the first use
 of each tool.
 
@@ -380,13 +370,5 @@ python3 -m unittest \
   tests.test_tableau_knowledge \
   tests.test_knowledge_build \
   tests.test_knowledge_mcp \
-  tests.test_mcp_rules_generator \
-  tests.test_analytics_core -v
+  tests.test_mcp_rules_generator -v
 ```
-
-## Legacy components
-
-`tableau_mcp.py`, `semantic_config_bootstrap.py`, and `MCP_SERVER.md` target the
-former schema-v1 catalog and are not compatible with the schema-v2 source
-documents. They remain as historical code only. `analytics_core.py` is an independent
-DuckDB/Parquet experiment and is not part of the Knowledge Base pipeline.

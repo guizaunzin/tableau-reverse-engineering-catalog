@@ -20,7 +20,7 @@ SCRIPT = PROJECT_ROOT / "knowledge_mcp.py"
 
 def write_knowledge(root: Path) -> None:
     source = {
-        "schema_version": 2,
+        "schema_version": 3,
         "source_type": "tableau",
         "sources": [
             {
@@ -50,7 +50,14 @@ def write_knowledge(root: Path) -> None:
                 "type": "metric",
                 "name": "Revenue",
                 "provenance": {"source_id": "tableau-workbook:sales"},
-                "attributes": {"semantic_status": "inferred"},
+                "attributes": {
+                    "semantic_status": "inferred",
+                    "usage": {
+                        "status": "direct",
+                        "direct_visual_ids": ["visual:sales:revenue-card"],
+                        "related_visual_ids": ["visual:sales:revenue-card"],
+                    },
+                },
             },
             {
                 "id": "field:sales:revenue",
@@ -67,16 +74,11 @@ def write_knowledge(root: Path) -> None:
                 "attributes": {
                     "formula_display": "SUM([Revenue])",
                     "classification": "Aggregate calculation",
-                },
-            },
-            {
-                "id": "business-rule:sales:revenue-positive",
-                "type": "business_rule",
-                "name": "Positive revenue rule",
-                "provenance": {"source_id": "tableau-workbook:sales"},
-                "attributes": {
-                    "semantic_status": "inferred",
-                    "statement": "Revenue must be positive.",
+                    "usage": {
+                        "status": "direct",
+                        "direct_visual_ids": ["visual:sales:revenue-card"],
+                        "related_visual_ids": ["visual:sales:revenue-card"],
+                    },
                 },
             },
         ],
@@ -104,11 +106,6 @@ def write_knowledge(root: Path) -> None:
             {
                 "from": "metric:sales:revenue",
                 "type": "calculated_by",
-                "to": "calculation:sales:revenue-ytd",
-            },
-            {
-                "from": "business-rule:sales:revenue-positive",
-                "type": "implemented_by",
                 "to": "calculation:sales:revenue-ytd",
             },
         ],
@@ -300,16 +297,21 @@ def add_repeated_calculations(root: Path) -> None:
 
 
 class KnowledgeMcpCliTests(unittest.TestCase):
-    def test_mcp_requirements_pin_v1_and_include_loader_dependency(self) -> None:
-        requirements = (PROJECT_ROOT / "requirements-mcp.txt").read_text(
+    def test_requirements_pin_mcp_v1_and_include_loader_dependencies(self) -> None:
+        requirements = (PROJECT_ROOT / "requirements.txt").read_text(
             encoding="utf-8"
         )
 
         self.assertIn("mcp>=1.28,<2", requirements)
         self.assertIn("PyYAML", requirements)
         self.assertIn("tomli-w", requirements)
+        server_source = (
+            PROJECT_ROOT / "knowledge_mcp_server" / "server.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("pip install -r requirements.txt", server_source)
+        self.assertNotIn("requirements-mcp.txt", server_source)
 
-    def test_check_loads_the_v2_knowledge_base_without_starting_mcp(self) -> None:
+    def test_check_loads_the_v3_knowledge_base_without_starting_mcp(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir) / "knowledge"
             write_knowledge(root)
@@ -324,10 +326,28 @@ class KnowledgeMcpCliTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             summary = json.loads(result.stdout)
-            self.assertEqual(summary["schema_version"], 2)
+            self.assertEqual(summary["schema_version"], 3)
             self.assertEqual(summary["sources"], 1)
             self.assertEqual(summary["entities"], 6)
-            self.assertEqual(summary["relations"], 6)
+            self.assertEqual(summary["relations"], 5)
+
+    def test_each_mcp_tool_has_a_dedicated_module(self) -> None:
+        self.assertIsNotNone(importlib.util.find_spec("knowledge_mcp_server"))
+        modules = {
+            "analyze_impact",
+            "describe_entity",
+            "find_business_rules",
+            "get_rules_context",
+            "list_rule_scopes",
+            "search_entities",
+            "show_dependencies",
+            "where_is_used",
+        }
+        for module in modules:
+            self.assertIsNotNone(
+                importlib.util.find_spec(f"knowledge_mcp_server.tools.{module}"),
+                module,
+            )
 
     @unittest.skipUnless(
         importlib.util.find_spec("mcp"),
@@ -452,10 +472,7 @@ class KnowledgeIndexTests(unittest.TestCase):
             search["results"][0]["id"],
             "calculation:sales:revenue-ytd",
         )
-        self.assertEqual(
-            described["automatic"]["attributes"]["semantic_status"],
-            "inferred",
-        )
+        self.assertEqual(described["automatic"]["attributes"], {})
         self.assertEqual(described["manual"]["owner"], "Finance")
         self.assertIn("Positive revenue", described["manual_body"])
 
@@ -483,7 +500,7 @@ class KnowledgeIndexTests(unittest.TestCase):
         self.assertIn("visual:sales:revenue-card", impacted_ids)
         self.assertIn("dashboard:sales:executive", impacted_ids)
 
-    def test_find_business_rules_searches_inferred_and_manual_text(self) -> None:
+    def test_find_business_rules_searches_manual_text(self) -> None:
         result = self.index().find_business_rules("below zero", limit=5)
 
         self.assertEqual(result["count"], 1)
@@ -505,11 +522,8 @@ class KnowledgeIndexTests(unittest.TestCase):
             {"tableau-workbook:sales", "dashboard:sales:executive"},
         )
         self.assertEqual(context["scope"]["id"], "dashboard:sales:executive")
-        self.assertEqual(context["mcp_rules_version"], 1)
-        self.assertEqual(
-            context["rules"][0]["id"],
-            "business-rule:sales:revenue-positive",
-        )
+        self.assertEqual(context["mcp_rules_version"], 2)
+        self.assertEqual(context["rules"], [])
         expected = tomllib.loads(
             (
                 self.root

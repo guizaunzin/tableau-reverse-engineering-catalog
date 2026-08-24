@@ -22,7 +22,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10
 from knowledge_build import KnowledgeError, load_knowledge
 
 
-MCP_RULES_VERSION = 1
+MCP_RULES_VERSION = 2
 TRAVERSABLE_RELATIONS = {
     "contains",
     "displays",
@@ -298,7 +298,8 @@ def _read_toml(path: Path) -> dict[str, Any]:
 def _effective_curation(
     context: dict[str, Any], existing: dict[str, Any], path: Path
 ) -> dict[str, Any]:
-    if existing.get("mcp_rules_version") != MCP_RULES_VERSION:
+    existing_version = existing.get("mcp_rules_version")
+    if existing_version not in {1, MCP_RULES_VERSION}:
         raise McpRulesError(f"unsupported MCP rules version in {path}")
     existing_scope = existing.get("scope")
     if (
@@ -309,6 +310,23 @@ def _effective_curation(
     curation = existing.get("curation")
     if not isinstance(curation, dict):
         raise McpRulesError(f"curation table is required in {path}")
+    curation = dict(curation)
+    if existing_version == 1:
+        inferred_ids = {
+            str(item.get("id"))
+            for item in existing.get("rules", [])
+            if isinstance(item, dict) and item.get("source") == "inferred"
+        }
+        curation["disabled_rule_ids"] = [
+            item
+            for item in curation.get("disabled_rule_ids", [])
+            if item not in inferred_ids
+        ]
+        curation["overrides"] = [
+            item
+            for item in curation.get("overrides", [])
+            if not isinstance(item, dict) or item.get("id") not in inferred_ids
+        ]
     for name in (
         "additional_instructions",
         "disabled_rule_ids",
@@ -419,7 +437,19 @@ def _load_protocol(root: Path, create: bool = True) -> dict[str, Any]:
         payload = tomllib.loads(protocol_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise McpRulesError(f"invalid protocol TOML {protocol_path}: {exc}") from exc
-    if payload.get("mcp_rules_version") != MCP_RULES_VERSION:
+    version = payload.get("mcp_rules_version")
+    if version == 1 and create:
+        protocol = payload.get("protocol")
+        if not isinstance(protocol, dict):
+            raise McpRulesError(f"protocol table is required in {protocol_path}")
+        _write_atomic(
+            protocol_path,
+            tomli_w.dumps(
+                {"mcp_rules_version": MCP_RULES_VERSION, "protocol": protocol}
+            ),
+        )
+        return protocol
+    if version != MCP_RULES_VERSION:
         raise McpRulesError(f"unsupported MCP rules version in {protocol_path}")
     protocol = payload.get("protocol")
     if not isinstance(protocol, dict):
@@ -444,11 +474,21 @@ def generate_rules(
         workbook_id = str(source["id"])
         workbook_name = str(source.get("name") or workbook_id)
         workbook_slug = _slug_from_id(workbook_id)
-        workbook_entities = {
+        workbook_visuals = {
             str(item["id"])
             for item in model["entities"]
-            if str(item.get("provenance", {}).get("source_id")) == workbook_id
+            if item["type"] == "visual"
+            and str(item.get("provenance", {}).get("source_id")) == workbook_id
         }
+        workbook_entities: set[str] = set()
+        for visual_id in workbook_visuals:
+            workbook_entities.update(_reachable(visual_id, outgoing))
+        workbook_entities.update(
+            str(item["id"])
+            for item in model["entities"]
+            if item["type"] == "dashboard"
+            and str(item.get("provenance", {}).get("source_id")) == workbook_id
+        )
         if scope in {None, "workbook"} and scope_id in {None, workbook_id}:
             workbook_context = _context(
                 model,
