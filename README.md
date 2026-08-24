@@ -4,7 +4,7 @@ This project extracts technical metadata from Tableau `.twb` and `.twbx`
 workbooks and normalizes it into a small, file-based Semantic Knowledge Base.
 Tableau is a source of evidence, not the final documentation format.
 
-The MVP deliberately uses JSON, Markdown, YAML front matter, and plain Python.
+The MVP deliberately uses JSON, Markdown, TOML front matter, and plain Python.
 It has no database, graph database, vector database, Tableau Server connection,
 or Confluence synchronization. A local read-only MCP server exposes the same
 Knowledge Base to agents without querying Tableau again.
@@ -142,17 +142,17 @@ knowledge/manual/
 Example:
 
 ```markdown
----
-id: metric:coverage-overview:revenue
-type: metric
-description: Revenue recognized in the selected period.
-owner: Finance Analytics
-business_rule_ids:
-  - business-rule:recognized-revenue
-relations:
-  - type: affected_by
-    to: business-rule:recognized-revenue
----
++++
+id = "metric:coverage-overview:revenue"
+type = "metric"
+description = "Revenue recognized in the selected period."
+owner = "Finance Analytics"
+business_rule_ids = ["business-rule:recognized-revenue"]
+
+[[relations]]
+type = "affected_by"
+to = "business-rule:recognized-revenue"
++++
 
 # Revenue
 

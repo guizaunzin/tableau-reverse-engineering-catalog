@@ -13,7 +13,10 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
-import yaml
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10
+    import tomli as tomllib
 
 
 ENTITY_DIRECTORIES = {
@@ -103,15 +106,20 @@ def page_slug(entity_id: str) -> str:
 
 def read_manual_page(path: Path) -> tuple[dict[str, Any], str]:
     text = path.read_text(encoding="utf-8")
-    if not text.startswith("---\n"):
-        raise KnowledgeError(f"manual page has no YAML front matter: {path}")
-    marker = text.find("\n---", 4)
+    if text.startswith("---\n"):
+        raise KnowledgeError(
+            "YAML front matter is no longer supported; use TOML delimited by +++: "
+            f"{path}"
+        )
+    if not text.startswith("+++\n"):
+        raise KnowledgeError(f"manual page has no TOML front matter: {path}")
+    marker = text.find("\n+++", 4)
     if marker < 0:
-        raise KnowledgeError(f"manual page has unterminated YAML front matter: {path}")
+        raise KnowledgeError(f"manual page has unterminated TOML front matter: {path}")
     try:
-        metadata = yaml.safe_load(text[4:marker]) or {}
-    except yaml.YAMLError as exc:
-        raise KnowledgeError(f"invalid YAML front matter in {path}: {exc}") from exc
+        metadata = tomllib.loads(text[4:marker])
+    except tomllib.TOMLDecodeError as exc:
+        raise KnowledgeError(f"invalid TOML front matter in {path}: {exc}") from exc
     if not isinstance(metadata, dict):
         raise KnowledgeError(f"manual front matter must be an object: {path}")
     return metadata, text[marker + 4 :].strip()
