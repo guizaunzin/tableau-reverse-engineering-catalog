@@ -10,7 +10,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import tomli_w
 
@@ -196,6 +196,29 @@ def _metric_entries(
     return result
 
 
+def _calculation_entries(
+    entities: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    calculations = sorted(
+        (item for item in entities if item["type"] == "calculation"),
+        key=lambda item: (str(item["name"]).casefold(), str(item["id"])),
+    )
+    result: list[dict[str, Any]] = []
+    for calculation in calculations:
+        attributes = calculation.get("attributes") or {}
+        entry = _entry(calculation, ("classification",))
+        formula = attributes.get("formula_display") or attributes.get(
+            "formula_tableau"
+        )
+        if formula is not None:
+            entry["formula"] = str(formula)
+        tableau_formula = attributes.get("formula_tableau")
+        if tableau_formula is not None:
+            entry["formula_tableau"] = str(tableau_formula)
+        result.append(entry)
+    return result
+
+
 def _context(
     model: dict[str, Any],
     scope_id: str,
@@ -249,6 +272,7 @@ def _context(
             _entry(item, ("datatype", "field_type")) for item in dimensions
         ],
         "metrics": _metric_entries(entities, model),
+        "calculations": _calculation_entries(entities),
         "filters": _sorted_entries(entities, "filter", ("operator", "value")),
         "rules": [
             _rule_entry(item)
@@ -462,10 +486,11 @@ def generate_rules(
     scope: str | None = None,
     scope_id: str | None = None,
     check: bool = False,
+    progress: Callable[[str], None] | None = None,
 ) -> list[Path]:
     if scope_id is not None and scope is None:
         raise McpRulesError("--id requires --scope")
-    model = load_knowledge(root)
+    model = load_knowledge(root, progress=progress)
     protocol = _load_protocol(root, create=not check)
     entities_by_id = {str(item["id"]): item for item in model["entities"]}
     outgoing = _outgoing(model)
@@ -473,6 +498,9 @@ def generate_rules(
     for source in sorted(model["sources"], key=lambda item: str(item["id"])):
         workbook_id = str(source["id"])
         workbook_name = str(source.get("name") or workbook_id)
+        if progress is not None:
+            action = "Validating" if check else "Generating"
+            progress(f"{action} workbook: {workbook_name}")
         workbook_slug = _slug_from_id(workbook_id)
         workbook_visuals = {
             str(item["id"])
@@ -603,12 +631,17 @@ def build_argument_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_argument_parser().parse_args()
+
+    def progress(message: str) -> None:
+        print(f"[mcp_rules_generator] {message}", file=sys.stderr, flush=True)
+
     try:
         paths = generate_rules(
             args.knowledge,
             scope=args.scope,
             scope_id=args.id,
             check=args.check,
+            progress=progress,
         )
     except (KnowledgeError, McpRulesError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)

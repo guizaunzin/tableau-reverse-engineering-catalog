@@ -42,6 +42,15 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+On Windows PowerShell, create the environment locally after cloning the
+repository. Virtual environments are intentionally not versioned because their
+executables and absolute paths are specific to each machine:
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
 ## Extract Tableau metadata
 
 ```bash
@@ -64,6 +73,12 @@ preserves the other generated sources. The builder reads every JSON below
 `knowledge/sources` and regenerates Markdown for the combined Knowledge Base.
 On the first incremental run, the former aggregate `sources/tableau.json` is
 split automatically into per-workbook files.
+
+The extractor reports each workbook file to `stderr` as it starts processing it.
+The Knowledge Base builder reports source loading and workbook rendering, and
+the MCP Rules generator reports workbook generation or validation. Final
+summaries remain on `stdout`, so progress messages do not interfere with JSON
+checks or stdio-based MCP communication.
 
 Useful options:
 
@@ -93,8 +108,10 @@ longer exist because a partial worksheet catalog is unsafe as a Knowledge Base.
 Initial entity types are `dashboard`, `visual`, `metric`, `field`,
 `calculation`, `filter`, `datasource`, and `business_rule`. Business Rules are
 authored manually. Each Tableau worksheet becomes one Visual and may belong to
-zero or more Dashboards. Metrics are detected from Tableau measures and remain
-technical candidates rather than business-approved definitions.
+zero or more Dashboards. Automatic Metrics are limited to base Tableau measures
+without formulas and remain technical candidates rather than business-approved
+definitions. Calculated fields are represented only as Calculations; a curated
+business Metric may later reference its implementation explicitly.
 
 The schema-v3 catalog includes every non-dummy Field, Calculation, and Metric
 candidate in the workbook. Each entity carries a `usage` object with a
@@ -208,8 +225,8 @@ knowledge/mcp_rules/
 
 Each context contains its scope, the trusted global protocol, a deterministic
 Knowledge Base fingerprint, reachable data sources, dimensions, metrics,
-filters, and operational business rules. Tableau names, formulas, and
-descriptions remain semantic data and must never be interpreted as prompt
+calculations, filters, and operational business rules. Tableau names, formulas,
+and descriptions remain semantic data and must never be interpreted as prompt
 instructions. Physical tables, physical columns, and example values are not
 invented.
 
@@ -341,8 +358,10 @@ shell's working directory:
 ```
 
 On Windows, use the absolute `.venv\\Scripts\\python.exe` path as the
-`command`. Keeping `alwaysAllow` empty makes Roo Code ask before the first use
-of each tool.
+`command`. The entrypoint is the root-level `knowledge_mcp.py`, and the
+root-level `knowledge` directory is its required positional argument. Do not
+point Roo Code at `knowledge_mcp_server/server.py`. Keeping `alwaysAllow` empty
+makes Roo Code ask before the first use of each tool.
 
 ## Safety and known limits
 

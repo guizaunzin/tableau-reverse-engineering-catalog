@@ -831,21 +831,6 @@ def worksheet_relevant_fields(
     return dependency_closure(worksheet.direct_fields, fields)
 
 
-def metric_calculation_scope(item: Field) -> str:
-    classification = formula_classification(
-        item.raw_formula, item.is_parameter
-    ).casefold()
-    if classification == "aggregate calculation":
-        return "aggregate"
-    if classification == "lod":
-        return "lod"
-    if classification == "table calculation":
-        return "table_calculation"
-    if item.raw_formula is not None:
-        return "row_level"
-    return "base_measure"
-
-
 def _entity(
     entity_id: str,
     entity_type: str,
@@ -965,14 +950,8 @@ def normalized_knowledge_payload(workbooks: list[Workbook]) -> dict[str, object]
             key: f"metric:{workbook_slug}:{field_slugs[key]}"
             for key in included
             if not workbook.fields[key].is_parameter
-            and (
-                (workbook.fields[key].role or "").casefold() == "measure"
-                or (
-                    workbook.fields[key].raw_formula is not None
-                    and (workbook.fields[key].role or "").casefold()
-                    != "dimension"
-                )
-            )
+            and workbook.fields[key].raw_formula is None
+            and (workbook.fields[key].role or "").casefold() == "measure"
         }
 
         for key in sorted(included, key=lambda value: field_ids[value]):
@@ -1051,29 +1030,13 @@ def normalized_knowledge_payload(workbooks: list[Workbook]) -> dict[str, object]
                         item.internal_name,
                         {
                             "semantic_status": "inferred",
-                            "calculation_scope": metric_calculation_scope(item),
+                            "calculation_scope": "base_measure",
                         },
                     )
                 )
-                if key in calculation_ids:
-                    relations.append(
-                        _relation(metric_id, "calculated_by", calculation_ids[key])
-                    )
-                    for dependency in item.dependencies:
-                        if dependency in included:
-                            relations.append(
-                                _relation(
-                                    metric_id,
-                                    "depends_on",
-                                    calculation_ids.get(
-                                        dependency, field_ids[dependency]
-                                    ),
-                                )
-                            )
-                else:
-                    relations.append(
-                        _relation(metric_id, "depends_on", field_ids[key])
-                    )
+                relations.append(
+                    _relation(metric_id, "depends_on", field_ids[key])
+                )
 
         worksheet_entries = list(enumerate(workbook.worksheets))
         worksheet_slugs = unique_slugs(
@@ -1438,7 +1401,13 @@ def run(args: argparse.Namespace) -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     workbooks: list[Workbook] = []
     failures: list[str] = []
-    for source in files:
+    total_files = len(files)
+    for index, source in enumerate(files, start=1):
+        print(
+            f"[tableau_doc] [{index}/{total_files}] Processing workbook file: {source.name}",
+            file=sys.stderr,
+            flush=True,
+        )
         try:
             workbook = parse_workbook(source)
             if args.workbook and workbook.name != args.workbook:

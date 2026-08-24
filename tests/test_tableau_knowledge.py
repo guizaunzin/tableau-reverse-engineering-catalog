@@ -138,6 +138,10 @@ class TableauKnowledgeCliTests(unittest.TestCase):
             payload = json.loads((output / generated[0]).read_text(encoding="utf-8"))
             self.assertEqual(payload["schema_version"], 3)
             self.assertEqual(payload["source_type"], "tableau")
+            self.assertIn(
+                "[tableau_doc] [1/1] Processing workbook file: superstore.twb",
+                result.stderr,
+            )
 
     def test_extracts_complete_catalog_and_classifies_visual_usage(self) -> None:
         workbook = """\
@@ -174,6 +178,8 @@ class TableauKnowledgeCliTests(unittest.TestCase):
             self.assertIn("field:complete-catalog:unused-amount", entities)
             self.assertIn("calculation:complete-catalog:unused-calculation", entities)
             self.assertIn("metric:complete-catalog:unused-amount", entities)
+            self.assertNotIn("metric:complete-catalog:profit-ratio", entities)
+            self.assertNotIn("metric:complete-catalog:unused-calculation", entities)
             visual_id = "visual:complete-catalog:kpi"
             self.assertEqual(
                 entities["calculation:complete-catalog:profit-ratio"]["attributes"]["usage"],
@@ -495,7 +501,7 @@ class TableauKnowledgeCliTests(unittest.TestCase):
                 tableau_source(second, "superstore").read_bytes(),
             )
 
-    def test_preserves_formula_filter_and_direct_display_evidence(self) -> None:
+    def test_preserves_formula_filter_and_direct_calculation_usage(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             source = root / "superstore.twb"
@@ -522,14 +528,21 @@ class TableauKnowledgeCliTests(unittest.TestCase):
                 item for item in entities.values() if item["type"] == "filter"
             )
             self.assertEqual(filter_entity["attributes"]["value"], "West")
-            displayed_names = {
+            directly_used_calculations = {
                 entities[relation["to"]]["name"]
                 for relation in payload["relations"]
-                if relation["type"] == "displays"
+                if relation["type"] == "uses"
+                and entities[relation["to"]]["type"] == "calculation"
             }
-            self.assertEqual(displayed_names, {"Profit Ratio"})
+            self.assertEqual(directly_used_calculations, {"Profit Ratio"})
+            self.assertFalse(
+                any(
+                    item["type"] == "metric" and item["name"] == "Profit Ratio"
+                    for item in entities.values()
+                )
+            )
 
-    def test_calculated_measure_without_explicit_role_is_an_inferred_metric(self) -> None:
+    def test_calculated_measure_without_explicit_role_is_only_a_calculation(self) -> None:
         workbook = """\
         <workbook name="Implicit Metric">
           <datasources><datasource name="source" caption="Source">
@@ -558,7 +571,11 @@ class TableauKnowledgeCliTests(unittest.TestCase):
                 )
             )
             metrics = [item for item in payload["entities"] if item["type"] == "metric"]
-            self.assertEqual([item["name"] for item in metrics], ["Margin"])
+            calculations = [
+                item for item in payload["entities"] if item["type"] == "calculation"
+            ]
+            self.assertEqual(metrics, [])
+            self.assertEqual([item["name"] for item in calculations], ["Margin"])
 
     def test_rejects_unsafe_twbx_member_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

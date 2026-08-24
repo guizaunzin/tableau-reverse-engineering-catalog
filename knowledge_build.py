@@ -11,7 +11,7 @@ import shutil
 import sys
 from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -117,12 +117,16 @@ def read_manual_page(path: Path) -> tuple[dict[str, Any], str]:
     return metadata, text[marker + 4 :].strip()
 
 
-def _read_source_documents(root: Path) -> list[dict[str, Any]]:
+def _read_source_documents(
+    root: Path, progress: Callable[[str], None] | None = None
+) -> list[dict[str, Any]]:
     source_dir = root / "sources"
     if not source_dir.is_dir():
         raise KnowledgeError(f"knowledge source directory does not exist: {source_dir}")
     documents: list[dict[str, Any]] = []
     for path in sorted(source_dir.rglob("*.json")):
+        if progress is not None:
+            progress(f"Loading source: {path.name}")
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -187,13 +191,15 @@ def _cross_source_field_relations(
     return result
 
 
-def load_knowledge(root: Path) -> dict[str, Any]:
+def load_knowledge(
+    root: Path, progress: Callable[[str], None] | None = None
+) -> dict[str, Any]:
     entities: dict[str, dict[str, Any]] = {}
     relations: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     sources: list[dict[str, Any]] = []
 
-    for document in _read_source_documents(root):
+    for document in _read_source_documents(root, progress):
         sources.extend(document.get("sources", []))
         warnings.extend(document.get("warnings", []))
         for raw_entity in document.get("entities", []):
@@ -1448,7 +1454,11 @@ def _publish_markdown(staging_root: Path, markdown_root: Path) -> None:
     shutil.rmtree(staging_root)
 
 
-def render_markdown(root: Path, model: dict[str, Any]) -> int:
+def render_markdown(
+    root: Path,
+    model: dict[str, Any],
+    progress: Callable[[str], None] | None = None,
+) -> int:
     markdown_root = root / "markdown"
     staging_root = root / ".markdown.tmp"
     if staging_root.exists():
@@ -1460,13 +1470,16 @@ def render_markdown(root: Path, model: dict[str, Any]) -> int:
         if source.get("type") != "tableau_workbook" or not source.get("id"):
             continue
         slug = _workbook_slug(str(source["id"]))
+        title = str(source.get("name") or slug)
+        if progress is not None:
+            progress(f"Rendering workbook: {title}")
         workbook_model = _workbook_model(model, source)
         workbook_root = staging_root / "workbooks" / slug
         workbook_root.mkdir(parents=True)
         rendered += _render_workbook_pages(
             workbook_root,
             workbook_model,
-            str(source.get("name") or slug),
+            title,
         )
         workbooks.append((source, slug))
     if not workbooks:
@@ -1491,8 +1504,12 @@ def build_argument_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = build_argument_parser()
     args = parser.parse_args()
+
+    def progress(message: str) -> None:
+        print(f"[knowledge_build] {message}", file=sys.stderr, flush=True)
+
     try:
-        model = load_knowledge(args.knowledge)
+        model = load_knowledge(args.knowledge, progress=progress)
         if args.check:
             print(
                 json.dumps(
@@ -1505,7 +1522,7 @@ def main() -> int:
                 )
             )
         else:
-            count = render_markdown(args.knowledge, model)
+            count = render_markdown(args.knowledge, model, progress=progress)
             print(f"Rendered entities: {count}")
             print(f"Output: {(args.knowledge / 'markdown').resolve()}")
         return 0
