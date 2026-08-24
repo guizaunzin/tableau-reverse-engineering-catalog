@@ -106,17 +106,17 @@ class KnowledgeBuildCliTests(unittest.TestCase):
         manual = self.root / "manual" / "metrics" / "revenue.md"
         manual.parent.mkdir(parents=True)
         manual.write_text(
-            """---
-id: metric:sales:revenue
-type: metric
-description: Recognized revenue.
-owner: Finance Analytics
-business_rule_ids:
-  - business-rule:recognized-revenue
-relations:
-  - type: affected_by
-    to: business-rule:recognized-revenue
----
+            """+++
+id = "metric:sales:revenue"
+type = "metric"
+description = "Recognized revenue."
+owner = "Finance Analytics"
+business_rule_ids = ["business-rule:recognized-revenue"]
+
+[[relations]]
+type = "affected_by"
+to = "business-rule:recognized-revenue"
++++
 
 # Revenue
 
@@ -132,11 +132,11 @@ Use this metric for approved reporting.
         )
         business_rule.parent.mkdir(parents=True)
         business_rule.write_text(
-            """---
-id: business-rule:recognized-revenue
-type: business_rule
-description: Revenue is recognized after approval.
----
+            """+++
+id = "business-rule:recognized-revenue"
+type = "business_rule"
+description = "Revenue is recognized after approval."
++++
 
 # Recognized Revenue
 """,
@@ -169,6 +169,26 @@ description: Revenue is recognized after approval.
                 / "business-rules"
                 / "business-rule-recognized-revenue.md"
             ).exists()
+        )
+
+    def test_rejects_legacy_yaml_front_matter_with_migration_guidance(self) -> None:
+        manual = self.root / "manual" / "metrics" / "revenue.md"
+        manual.parent.mkdir(parents=True)
+        manual.write_text(
+            """---
+id: metric:sales:revenue
+type: metric
+---
+""",
+            encoding="utf-8",
+        )
+
+        result = self.run_builder("--check")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "YAML front matter is no longer supported; use TOML delimited by +++",
+            result.stderr,
         )
 
     def test_renders_a_main_index_with_dashboards_first(self) -> None:
@@ -729,13 +749,13 @@ description: Revenue is recognized after approval.
         manual_dashboard = self.root / "manual" / "dashboards" / "executive.md"
         manual_dashboard.parent.mkdir(parents=True)
         manual_dashboard.write_text(
-            """---
-id: dashboard:sales:executive
-type: dashboard
-description: Sales health and regional performance.
-owner: Finance Analytics
-status: Production
----
+            """+++
+id = "dashboard:sales:executive"
+type = "dashboard"
+description = "Sales health and regional performance."
+owner = "Finance Analytics"
+status = "Production"
++++
 """,
             encoding="utf-8",
         )
@@ -981,11 +1001,11 @@ status: Production
         manual = self.root / "manual" / "metrics" / "missing.md"
         manual.parent.mkdir(parents=True)
         manual.write_text(
-            """---
-id: metric:sales:missing
-type: metric
-description: Missing metric.
----
+            """+++
+id = "metric:sales:missing"
+type = "metric"
+description = "Missing metric."
++++
 """,
             encoding="utf-8",
         )
@@ -999,13 +1019,14 @@ description: Missing metric.
         manual = self.root / "manual" / "metrics" / "revenue.md"
         manual.parent.mkdir(parents=True)
         manual.write_text(
-            """---
-id: metric:sales:revenue
-type: metric
-relations:
-  - type: affected_by
-    to: business-rule:missing
----
+            """+++
+id = "metric:sales:revenue"
+type = "metric"
+
+[[relations]]
+type = "affected_by"
+to = "business-rule:missing"
++++
 """,
             encoding="utf-8",
         )
@@ -1019,12 +1040,11 @@ relations:
         manual = self.root / "manual" / "metrics" / "revenue.md"
         manual.parent.mkdir(parents=True)
         manual.write_text(
-            """---
-id: metric:sales:revenue
-type: metric
-business_rule_ids:
-  - business-rule:missing
----
+            """+++
+id = "metric:sales:revenue"
+type = "metric"
+business_rule_ids = ["business-rule:missing"]
++++
 """,
             encoding="utf-8",
         )
@@ -1038,10 +1058,10 @@ business_rule_ids:
         first = self.root / "manual" / "metrics" / "revenue.md"
         second = self.root / "manual" / "metrics" / "revenue-duplicate.md"
         first.parent.mkdir(parents=True)
-        content = """---
-id: metric:sales:revenue
-type: metric
----
+        content = """+++
+id = "metric:sales:revenue"
+type = "metric"
++++
 """
         first.write_text(content, encoding="utf-8")
         second.write_text(content, encoding="utf-8")
@@ -1055,13 +1075,14 @@ type: metric
         manual = self.root / "manual" / "visuals" / "overview.md"
         manual.parent.mkdir(parents=True)
         manual.write_text(
-            """---
-id: visual:sales:overview
-type: visual
-relations:
-  - type: displays
-    to: metric:sales:revenue
----
+            """+++
+id = "visual:sales:overview"
+type = "visual"
+
+[[relations]]
+type = "displays"
+to = "metric:sales:revenue"
++++
 """,
             encoding="utf-8",
         )

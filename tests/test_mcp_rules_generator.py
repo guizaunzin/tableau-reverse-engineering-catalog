@@ -266,12 +266,11 @@ class McpRulesGeneratorCliTests(unittest.TestCase):
             dashboard_manual = root / "manual" / "dashboards" / "executive.md"
             dashboard_manual.parent.mkdir(parents=True)
             dashboard_manual.write_text(
-                """---
-id: dashboard:sales:executive
-type: dashboard
-business_rule_ids:
-  - business-rule:approved-revenue
----
+                """+++
+id = "dashboard:sales:executive"
+type = "dashboard"
+business_rule_ids = ["business-rule:approved-revenue"]
++++
 
 # Executive Overview
 """,
@@ -280,12 +279,12 @@ business_rule_ids:
             rule_manual = root / "manual" / "business-rules" / "approved-revenue.md"
             rule_manual.parent.mkdir(parents=True)
             rule_manual.write_text(
-                """---
-id: business-rule:approved-revenue
-type: business_rule
-name: Approved Revenue
-description: Revenue is reported after finance approval.
----
+                """+++
+id = "business-rule:approved-revenue"
+type = "business_rule"
+name = "Approved Revenue"
+description = "Revenue is reported after finance approval."
++++
 
 Use the approved posting date.
 """,

@@ -119,12 +119,12 @@ def write_knowledge(root: Path) -> None:
     manual = root / "manual" / "business-rules"
     manual.mkdir(parents=True)
     (manual / "positive-revenue.md").write_text(
-        """---
-id: business-rule:sales:revenue-positive
-type: business_rule
-description: Revenue values below zero require investigation.
-owner: Finance
----
+        """+++
+id = "business-rule:sales:revenue-positive"
+type = "business_rule"
+description = "Revenue values below zero require investigation."
+owner = "Finance"
++++
 
 # Positive revenue
 """,
@@ -303,7 +303,7 @@ class KnowledgeMcpCliTests(unittest.TestCase):
         )
 
         self.assertIn("mcp>=1.28,<2", requirements)
-        self.assertIn("PyYAML", requirements)
+        self.assertNotIn("pyyaml", requirements.casefold())
         self.assertIn("tomli-w", requirements)
         server_source = (
             PROJECT_ROOT / "knowledge_mcp_server" / "server.py"
