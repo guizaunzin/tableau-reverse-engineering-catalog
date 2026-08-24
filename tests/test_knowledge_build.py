@@ -27,7 +27,7 @@ def workbook_markdown(root: Path, workbook_slug: str = "sales") -> Path:
 
 def source_payload() -> dict[str, object]:
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "source_type": "tableau",
         "sources": [
             {
@@ -47,7 +47,15 @@ def source_payload() -> dict[str, object]:
                     "tableau_object_type": "column",
                     "tableau_name": "[Revenue]",
                 },
-                "attributes": {"semantic_status": "inferred"},
+                "attributes": {
+                    "semantic_status": "inferred",
+                    "calculation_scope": "base_measure",
+                    "usage": {
+                        "status": "direct",
+                        "direct_visual_ids": ["visual:sales:overview"],
+                        "related_visual_ids": ["visual:sales:overview"],
+                    },
+                },
             },
             {
                 "id": "visual:sales:overview",
@@ -94,7 +102,7 @@ class KnowledgeBuildCliTests(unittest.TestCase):
             check=False,
         )
 
-    def test_combines_manual_yaml_with_automatic_metadata(self) -> None:
+    def test_combines_manual_context_with_readable_entity_details(self) -> None:
         manual = self.root / "manual" / "metrics" / "revenue.md"
         manual.parent.mkdir(parents=True)
         manual.write_text(
@@ -145,9 +153,11 @@ description: Revenue is recognized after approval.
             / "metrics"
             / "metric-sales-revenue.md"
         ).read_text(encoding="utf-8")
-        self.assertIn("## Automatic metadata", page)
-        self.assertIn("source_id: tableau-workbook:sales", page)
-        self.assertIn("semantic_status: inferred", page)
+        self.assertNotIn("## Automatic metadata", page)
+        self.assertNotIn("```yaml", page)
+        self.assertIn("## Details", page)
+        self.assertIn("| Usage | Direct |", page)
+        self.assertIn("| Related visuals | 1 |", page)
         self.assertIn("## Human context", page)
         self.assertIn("Recognized revenue.", page)
         self.assertIn("Use this metric for approved reporting.", page)
@@ -182,13 +192,6 @@ description: Revenue is recognized after approval.
                     "name": "Orders",
                     "provenance": {"source_id": "tableau-workbook:sales"},
                     "attributes": {},
-                },
-                {
-                    "id": "business-rule:sales:revenue-inferred",
-                    "type": "business_rule",
-                    "name": "Revenue rule",
-                    "provenance": {"source_id": "tableau-workbook:sales"},
-                    "attributes": {"semantic_status": "inferred"},
                 },
                 {
                     "id": "calculation:sales:revenue",
@@ -233,33 +236,103 @@ description: Revenue is recognized after approval.
         self.assertIn("- [Dashboards](#dashboards)", index)
         self.assertIn("## Dashboards", index)
         self.assertIn(
-            '<a href="dashboards/dashboard-sales-executive.md"><strong>'
-            "Executive Dashboard</strong></a>",
+            "- [Executive Dashboard](dashboards/dashboard-sales-executive.md)",
             index,
         )
-        self.assertIn("<table>", index)
-        self.assertIn("## Metrics", index)
-        self.assertIn(
-            'href="metrics/metric-sales-revenue.md"',
-            index,
-        )
-        self.assertIn('data-entity-type="metric"', index)
-        self.assertIn("background-color: #D1FAE5", index)
+        self.assertIn("## Semantic catalog", index)
+        self.assertIn('data-semantic-catalogs="side-by-side"', index)
+        metric_section = index[
+            index.index('data-catalog-type="metric"') :
+            index.index('data-catalog-type="calculation"')
+        ]
+        calculation_section = index[
+            index.index('data-catalog-type="calculation"') :
+            index.index('data-catalog-type="field"')
+        ]
+        field_section = index[
+            index.index('data-catalog-type="field"') :
+            index.index('data-catalog-type="filter"')
+        ]
+        filter_section = index[index.index('data-catalog-type="filter"') :]
+        self.assertIn('data-entity-type="metric"', metric_section)
+        self.assertIn('data-entity-type="calculation"', calculation_section)
+        self.assertIn('data-entity-type="field"', field_section)
+        self.assertIn('data-entity-type="filter"', filter_section)
+        self.assertIn("<td>Direct</td><td align=\"right\">1</td>", metric_section)
+        self.assertIn("Complete inventory: <strong>1</strong> total", index)
         self.assertNotIn("## Business Rules", index)
         expected_order = [
             "## Dashboards",
+            "## Semantic catalog",
             "## Data Sources",
-            "## Inferred Rules",
             "## Visuals",
-            "## Metrics",
-            "## Calculations",
-            "## Filters",
-            "## Fields",
         ]
         self.assertEqual(
             sorted(expected_order, key=index.index),
             expected_order,
         )
+
+    def test_catalog_tables_sort_usage_direct_dependency_unused(self) -> None:
+        payload = source_payload()
+        payload["entities"].extend(
+            [
+                {
+                    "id": "metric:sales:a-unused",
+                    "type": "metric",
+                    "name": "A unused",
+                    "provenance": {"source_id": "tableau-workbook:sales"},
+                    "attributes": {"usage": {"status": "unused"}},
+                },
+                {
+                    "id": "metric:sales:m-dependency",
+                    "type": "metric",
+                    "name": "M dependency",
+                    "provenance": {"source_id": "tableau-workbook:sales"},
+                    "attributes": {"usage": {"status": "dependency"}},
+                },
+                {
+                    "id": "filter:sales:z-direct",
+                    "type": "filter",
+                    "name": "Z direct filter",
+                    "provenance": {"source_id": "tableau-workbook:sales"},
+                    "attributes": {},
+                },
+                {
+                    "id": "filter:sales:a-unused",
+                    "type": "filter",
+                    "name": "A unused filter",
+                    "provenance": {"source_id": "tableau-workbook:sales"},
+                    "attributes": {},
+                },
+            ]
+        )
+        payload["relations"].append(
+            {
+                "from": "visual:sales:overview",
+                "type": "affected_by",
+                "to": "filter:sales:z-direct",
+            }
+        )
+        (self.root / "sources" / "tableau.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+
+        result = self.run_builder()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        index = (workbook_markdown(self.root) / "README.md").read_text(
+            encoding="utf-8"
+        )
+        metrics = index[
+            index.index('data-catalog-type="metric"') :
+            index.index('data-catalog-type="calculation"')
+        ]
+        self.assertLess(metrics.index("Revenue"), metrics.index("M dependency"))
+        self.assertLess(metrics.index("M dependency"), metrics.index("A unused"))
+        self.assertEqual(metrics.count('data-entity-type="metric"'), 3)
+        filters = index[index.index('data-catalog-type="filter"') :]
+        self.assertLess(filters.index("Z direct filter"), filters.index("A unused filter"))
+        self.assertIn("<td>Direct</td><td align=\"right\">1</td>", filters)
 
     def test_groups_workbook_visuals_by_dashboard(self) -> None:
         payload = source_payload()
@@ -340,7 +413,7 @@ description: Revenue is recognized after approval.
         index = (workbook_markdown(self.root) / "README.md").read_text(
             encoding="utf-8"
         )
-        visuals = index[index.index("## Visuals") : index.index("## Metrics")]
+        visuals = index[index.index("## Visuals") :]
         self.assertIn(
             "### [Executive Dashboard](dashboards/dashboard-sales-executive.md)",
             visuals,
@@ -417,9 +490,13 @@ description: Revenue is recognized after approval.
             encoding="utf-8"
         )
         calculation_index = index[
-            index.index("## Calculations") : index.index("## Filters")
+            index.index('data-catalog-type="calculation"') :
+            index.index('data-catalog-type="field"')
         ]
-        field_index = index[index.index("## Fields") :]
+        field_index = index[
+            index.index('data-catalog-type="field"') :
+            index.index('data-catalog-type="filter"')
+        ]
         self.assertIn("Profit Ratio", calculation_index)
         self.assertIn("Profit", field_index)
         self.assertNotIn("Profit Ratio", field_index)
@@ -439,7 +516,7 @@ description: Revenue is recognized after approval.
 
     def test_renders_each_workbook_in_an_independent_markdown_tree(self) -> None:
         inventory = {
-            "schema_version": 2,
+            "schema_version": 3,
             "source_type": "tableau",
             "sources": [
                 {
@@ -496,21 +573,12 @@ description: Revenue is recognized after approval.
 
     def test_rebuild_keeps_live_markdown_directories_available(self) -> None:
         payload = source_payload()
-        payload["entities"].append(
-            {
-                "id": "business-rule:sales:revenue-inferred",
-                "type": "business_rule",
-                "name": "Revenue rule",
-                "provenance": {"source_id": "tableau-workbook:sales"},
-                "attributes": {"semantic_status": "inferred"},
-            }
-        )
         (self.root / "sources" / "tableau.json").write_text(
             json.dumps(payload), encoding="utf-8"
         )
         first = self.run_builder()
         self.assertEqual(first.returncode, 0, first.stderr)
-        rules_directory = workbook_markdown(self.root) / "business-rules"
+        rules_directory = workbook_markdown(self.root) / "metrics"
         stale = self.root / "markdown" / "stale.md"
         stale.write_text("stale", encoding="utf-8")
         directory_handle = os.open(rules_directory, os.O_RDONLY)
@@ -597,24 +665,6 @@ description: Revenue is recognized after approval.
                     "provenance": {"source_id": "tableau-workbook:sales"},
                     "attributes": {},
                 },
-                {
-                    "id": "business-rule:sales:revenue-ytd-inferred",
-                    "type": "business_rule",
-                    "name": "Revenue | YTD rule",
-                    "provenance": {"source_id": "tableau-workbook:sales"},
-                    "attributes": {
-                        "semantic_status": "inferred",
-                        "confidence": "high",
-                        "rule_kind": "time_window",
-                        "statement": "Revenue YTD includes Revenue only in the selected year.",
-                        "field_mentions": ["Revenue YTD", "Revenue"],
-                        "inference_method": "deterministic_tableau_formula_v1",
-                        "formula_tableau": "IF YEAR([Date]) = [Year] THEN [Revenue] END",
-                        "evidence_calculation_ids": [
-                            "calculation:sales:revenue"
-                        ],
-                    },
-                },
             ]
         )
         payload["relations"].extend(
@@ -669,16 +719,6 @@ description: Revenue is recognized after approval.
                     "type": "depends_on",
                     "to": "calculation:sales:indirect-parameter-switch",
                 },
-                {
-                    "from": "metric:sales:revenue",
-                    "type": "affected_by",
-                    "to": "business-rule:sales:revenue-ytd-inferred",
-                },
-                {
-                    "from": "business-rule:sales:revenue-ytd-inferred",
-                    "type": "implemented_by",
-                    "to": "calculation:sales:revenue",
-                },
             ]
         )
         (self.root / "sources" / "tableau.json").write_text(
@@ -727,27 +767,25 @@ status: Production
             ("filter", "FILTERS", 1),
             ("parameter", "PARAMETERS", 1),
             ("metric", "METRICS", 1),
-            ("inferred-rule", "INFERRED RULES", 1),
         ):
             self.assertIn(f'data-summary-entity="{summary_type}"', dashboard)
             self.assertIn(f">{count}</strong>", dashboard)
             self.assertIn(f">{label}</span>", dashboard)
         self.assertEqual(dashboard.count("<tr>"), 1)
         self.assertNotIn("| Business Rules |", dashboard)
-        self.assertIn("## Inferred Rules", dashboard)
+        self.assertNotIn("Inferred Rules", dashboard)
+        self.assertNotIn("## Relationships", dashboard)
+        self.assertIn('data-entity-type="field"', dashboard)
         self.assertIn(
-            "[Revenue \\| YTD rule](../business-rules/"
-            "business-rule-sales-revenue-ytd-inferred.md)",
+            "| Visual | Metrics | Calculations | Filters | Fields |",
             dashboard,
         )
-        self.assertIn("<u><span", dashboard)
-        self.assertIn('data-entity-type="field"', dashboard)
-        self.assertIn("### 1. [Overview](../visuals/visual-sales-overview.md)", dashboard)
+        self.assertIn(
+            "| 1. [Overview](../visuals/visual-sales-overview.md) |",
+            dashboard,
+        )
+        self.assertNotIn("### 1. [Overview]", dashboard)
         self.assertNotIn("Page:", dashboard)
-        self.assertIn("**Metrics:**", dashboard)
-        self.assertIn("**Calculations:**", dashboard)
-        self.assertIn("**Filters:**", dashboard)
-        self.assertIn("**Fields:**", dashboard)
         for entity_type, color in (
             ("metric", "#D1FAE5"),
             ("calculation", "#F3E8FF"),
@@ -785,6 +823,8 @@ status: Production
         self.assertNotIn(
             "[Parameters](../datasources/datasource-sales-parameters.md)", visual
         )
+        self.assertNotIn("## Relationships", visual)
+        self.assertIn("## Where used", visual)
 
         calculation = (
             workbook_markdown(self.root)
@@ -797,11 +837,12 @@ status: Production
             'depends_on → <a href="../fields/field-sales-revenue.md"',
             calculation,
         )
+        self.assertIn("## Dependencies", calculation)
+        self.assertNotIn("## Relationships", calculation)
+        self.assertIn("## Where used", calculation)
         self.assertIn("## Formula", calculation)
         formula_section = calculation[
-            calculation.index("## Formula") : calculation.index(
-                "## Automatic metadata"
-            )
+            calculation.index("## Formula") : calculation.index("## Details")
         ]
         self.assertIn("IF ", formula_section)
         self.assertIn("Revenue &#124; YTD", formula_section)
@@ -810,23 +851,6 @@ status: Production
             'href="../fields/field-sales-revenue.md"', formula_section
         )
         self.assertIn('data-entity-type="field"', formula_section)
-        rule = (
-            workbook_markdown(self.root)
-            / "business-rules"
-            / "business-rule-sales-revenue-ytd-inferred.md"
-        ).read_text(encoding="utf-8")
-        self.assertIn("## Inferred rule", rule)
-        self.assertIn("Automatically inferred", rule)
-        self.assertIn("Confidence: high", rule)
-        self.assertIn("Rule kind: time window", rule)
-        self.assertIn("<u><span", rule)
-        self.assertIn('data-entity-type="field"', rule)
-        self.assertIn("## Evidence", rule)
-        self.assertIn('href="../calculations/calculation-sales-revenue.md"', rule)
-        self.assertIn('data-entity-type="calculation"', rule)
-        self.assertIn(
-            "```text\nIF YEAR([Date]) = [Year] THEN [Revenue] END\n```", rule
-        )
         for relative, entity_type in (
             ("metrics/metric-sales-revenue.md", "metric"),
             ("calculations/calculation-sales-revenue.md", "calculation"),
@@ -842,6 +866,16 @@ status: Production
                 ),
                 relative,
             )
+        field = (
+            workbook_markdown(self.root) / "fields" / "field-sales-revenue.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("## Origin", field)
+        self.assertNotIn("## Relationships", field)
+        filter_page = (
+            workbook_markdown(self.root) / "filters" / "filter-sales-region.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("## Filtered fields", filter_page)
+        self.assertNotIn("## Relationships", filter_page)
 
     def test_renders_deterministic_dashboard_layout_svg_with_matching_numbers(self) -> None:
         payload = source_payload()
@@ -887,29 +921,12 @@ status: Production
                 },
             }
         )
-        payload["entities"].append(
-            {
-                "id": "business-rule:sales:revenue-inferred",
-                "type": "business_rule",
-                "name": "Revenue rule",
-                "provenance": {"source_id": "tableau-workbook:sales"},
-                "attributes": {
-                    "semantic_status": "inferred",
-                    "statement": "Revenue follows the selected scope.",
-                },
-            }
-        )
         payload["relations"].extend(
             [
                 {
                 "from": "dashboard:sales:executive",
                 "type": "contains",
                 "to": "visual:sales:overview",
-                },
-                {
-                    "from": "metric:sales:revenue",
-                    "type": "affected_by",
-                    "to": "business-rule:sales:revenue-inferred",
                 },
             ]
         )
@@ -927,17 +944,17 @@ status: Production
         )
         dashboard = dashboard_path.read_text(encoding="utf-8")
         self.assertIn("## Dashboard layout", dashboard)
-        self.assertIn("## Inferred Rules", dashboard)
+        self.assertIn("## Visuals", dashboard)
         self.assertLess(
             dashboard.index("## Dashboard layout"),
-            dashboard.index("## Inferred Rules"),
+            dashboard.index("## Visuals"),
         )
         self.assertIn(
             "![Executive & Overview layout](../assets/layouts/dashboard-sales-executive.svg)",
             dashboard,
         )
         self.assertIn(
-            "### 1. [Overview](../visuals/visual-sales-overview.md)", dashboard
+            "| 1. [Overview](../visuals/visual-sales-overview.md) |", dashboard
         )
         svg_path = (
             workbook_markdown(self.root)
@@ -1063,7 +1080,7 @@ relations:
             datasource_id = f"datasource:{workbook}:published-sales"
             field_id = f"field:{workbook}:sales"
             return {
-                "schema_version": 2,
+                "schema_version": 3,
                 "source_type": "tableau",
                 "sources": [
                     {

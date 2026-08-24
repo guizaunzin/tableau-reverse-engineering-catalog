@@ -16,7 +16,7 @@ SCRIPT = PROJECT_ROOT / "mcp_rules_generator.py"
 
 def write_knowledge(root: Path) -> None:
     payload = {
-        "schema_version": 2,
+        "schema_version": 3,
         "source_type": "tableau",
         "sources": [
             {
@@ -63,6 +63,11 @@ def write_knowledge(root: Path) -> None:
                 "attributes": {
                     "semantic_status": "inferred",
                     "calculation_scope": "aggregate",
+                    "usage": {
+                        "status": "direct",
+                        "direct_visual_ids": ["visual:sales:shared-kpi"],
+                        "related_visual_ids": ["visual:sales:shared-kpi"],
+                    },
                 },
             },
             {
@@ -73,6 +78,11 @@ def write_knowledge(root: Path) -> None:
                 "attributes": {
                     "formula_display": "SUM([Revenue])",
                     "classification": "Aggregate calculation",
+                    "usage": {
+                        "status": "dependency",
+                        "direct_visual_ids": [],
+                        "related_visual_ids": ["visual:sales:shared-kpi"],
+                    },
                 },
             },
             {
@@ -84,6 +94,11 @@ def write_knowledge(root: Path) -> None:
                     "role": "dimension",
                     "datatype": "string",
                     "field_type": "Base field",
+                    "usage": {
+                        "status": "direct",
+                        "direct_visual_ids": ["visual:sales:regional-map"],
+                        "related_visual_ids": ["visual:sales:regional-map"],
+                    },
                 },
             },
             {
@@ -95,6 +110,11 @@ def write_knowledge(root: Path) -> None:
                     "role": "dimension",
                     "datatype": "boolean",
                     "field_type": "Calculated",
+                    "usage": {
+                        "status": "direct",
+                        "direct_visual_ids": ["visual:sales:regional-map"],
+                        "related_visual_ids": ["visual:sales:regional-map"],
+                    },
                 },
             },
             {
@@ -105,19 +125,18 @@ def write_knowledge(root: Path) -> None:
                 "attributes": {"internal_name": "orders"},
             },
             {
-                "id": "business-rule:sales:revenue-positive",
-                "type": "business_rule",
-                "name": "Positive Revenue",
+                "id": "metric:sales:unused-forecast",
+                "type": "metric",
+                "name": "Unused Forecast",
                 "provenance": {"source_id": "tableau-workbook:sales"},
                 "attributes": {
                     "semantic_status": "inferred",
-                    "statement": "Revenue includes only eligible orders.",
-                    "confidence": "high",
-                    "rule_kind": "inclusion_exclusion",
-                    "inference_method": "deterministic_tableau_formula_v1",
-                    "evidence_calculation_ids": [
-                        "calculation:sales:eligible-revenue"
-                    ],
+                    "calculation_scope": "base_measure",
+                    "usage": {
+                        "status": "unused",
+                        "direct_visual_ids": [],
+                        "related_visual_ids": [],
+                    },
                 },
             },
         ],
@@ -127,7 +146,6 @@ def write_knowledge(root: Path) -> None:
             {"from": "dashboard:sales:regional", "type": "contains", "to": "visual:sales:regional-map"},
             {"from": "visual:sales:shared-kpi", "type": "displays", "to": "metric:sales:revenue"},
             {"from": "metric:sales:revenue", "type": "calculated_by", "to": "calculation:sales:eligible-revenue"},
-            {"from": "metric:sales:revenue", "type": "affected_by", "to": "business-rule:sales:revenue-positive"},
             {"from": "visual:sales:regional-map", "type": "uses", "to": "field:sales:region"},
             {"from": "visual:sales:regional-map", "type": "uses", "to": "field:sales:show-region"},
             {"from": "field:sales:region", "type": "comes_from", "to": "datasource:sales:orders"},
@@ -181,7 +199,7 @@ class McpRulesGeneratorCliTests(unittest.TestCase):
             executive = tomllib.loads(executive_path.read_text(encoding="utf-8"))
             regional = tomllib.loads(regional_path.read_text(encoding="utf-8"))
             workbook = tomllib.loads(workbook_path.read_text(encoding="utf-8"))
-            self.assertEqual(executive["mcp_rules_version"], 1)
+            self.assertEqual(executive["mcp_rules_version"], 2)
             self.assertEqual(executive["scope"]["id"], "dashboard:sales:executive")
             self.assertEqual(
                 [item["id"] for item in executive["metrics"]],
@@ -201,8 +219,12 @@ class McpRulesGeneratorCliTests(unittest.TestCase):
             )
             self.assertEqual(len(workbook["metrics"]), 1)
             self.assertEqual(len(workbook["dimensions"]), 1)
+            self.assertNotIn(
+                "metric:sales:unused-forecast",
+                {item["id"] for item in workbook["metrics"]},
+            )
 
-    def test_emits_inferred_and_manual_rules_with_traceability(self) -> None:
+    def test_emits_only_manual_business_rules(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir) / "knowledge"
             write_knowledge(root)
@@ -253,21 +275,16 @@ Use the approved posting date.
                     / "executive.toml"
                 ).read_text(encoding="utf-8")
             )
-            rules = {item["id"]: item for item in generated["rules"]}
-            self.assertEqual(
-                set(rules),
-                {
-                    "business-rule:sales:revenue-positive",
-                    "business-rule:approved-revenue",
-                },
+            workbook_generated = tomllib.loads(
+                (root / "mcp_rules" / "workbooks" / "sales.toml").read_text(
+                    encoding="utf-8"
+                )
             )
-            inferred = rules["business-rule:sales:revenue-positive"]
-            self.assertTrue(inferred["enabled"])
-            self.assertEqual(inferred["source"], "inferred")
-            self.assertEqual(inferred["confidence"], "high")
+            rules = {item["id"]: item for item in generated["rules"]}
+            self.assertEqual(set(rules), {"business-rule:approved-revenue"})
             self.assertEqual(
-                inferred["evidence_ids"],
-                ["calculation:sales:eligible-revenue"],
+                {item["id"] for item in workbook_generated["rules"]},
+                {"business-rule:approved-revenue"},
             )
             manual = rules["business-rule:approved-revenue"]
             self.assertTrue(manual["enabled"])
@@ -294,13 +311,8 @@ Use the approved posting date.
             payload["curation"] = {
                 "description": "Finance-reviewed context.",
                 "additional_instructions": ["Prefer the approved fiscal calendar."],
-                "disabled_rule_ids": ["business-rule:sales:revenue-positive"],
-                "overrides": [
-                    {
-                        "id": "business-rule:sales:revenue-positive",
-                        "statement": "Use only finance-eligible orders.",
-                    }
-                ],
+                "disabled_rule_ids": [],
+                "overrides": [],
                 "rules": [
                     {
                         "id": "curated-rule:sales:fiscal-calendar",
@@ -325,9 +337,6 @@ Use the approved posting date.
             regenerated = tomllib.loads(regenerated_text)
             self.assertEqual(regenerated["curation"], payload["curation"])
             rules = {item["id"]: item for item in regenerated["rules"]}
-            inferred = rules["business-rule:sales:revenue-positive"]
-            self.assertEqual(inferred["statement"], "Use only finance-eligible orders.")
-            self.assertFalse(inferred["enabled"])
             self.assertEqual(
                 rules["curated-rule:sales:fiscal-calendar"]["source"], "manual"
             )
@@ -341,6 +350,78 @@ Use the approved posting date.
             )
             self.assertEqual(third.returncode, 0, third.stderr)
             self.assertEqual(path.read_text(encoding="utf-8"), regenerated_text)
+
+    def test_migrates_v1_protocol_and_discards_inferred_rule_curation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "knowledge"
+            write_knowledge(root)
+            first = self.run_generator(root)
+            self.assertEqual(first.returncode, 0, first.stderr)
+
+            protocol_path = root / "mcp_rules" / "protocol.toml"
+            protocol = tomllib.loads(protocol_path.read_text(encoding="utf-8"))
+            protocol["mcp_rules_version"] = 1
+            protocol["protocol"]["instructions"].append("Keep this instruction.")
+            protocol_path.write_text(tomli_w.dumps(protocol), encoding="utf-8")
+
+            context_path = root / "mcp_rules" / "workbooks" / "sales.toml"
+            context = tomllib.loads(context_path.read_text(encoding="utf-8"))
+            context["mcp_rules_version"] = 1
+            context["rules"].append(
+                {
+                    "id": "business-rule:sales:legacy-inferred",
+                    "name": "Legacy inferred",
+                    "statement": "Legacy inferred statement.",
+                    "source": "inferred",
+                    "enabled": False,
+                    "evidence_ids": [],
+                }
+            )
+            context["curation"] = {
+                "description": "Reviewed context.",
+                "additional_instructions": ["Keep curated guidance."],
+                "disabled_rule_ids": ["business-rule:sales:legacy-inferred"],
+                "overrides": [
+                    {
+                        "id": "business-rule:sales:legacy-inferred",
+                        "statement": "Legacy override.",
+                    }
+                ],
+                "rules": [
+                    {
+                        "id": "curated-rule:sales:approved",
+                        "name": "Approved rule",
+                        "statement": "Use the approved definition.",
+                        "enabled": True,
+                    }
+                ],
+            }
+            context_path.write_text(tomli_w.dumps(context), encoding="utf-8")
+
+            migrated = self.run_generator(root)
+
+            self.assertEqual(migrated.returncode, 0, migrated.stderr)
+            migrated_protocol = tomllib.loads(
+                protocol_path.read_text(encoding="utf-8")
+            )
+            self.assertEqual(migrated_protocol["mcp_rules_version"], 2)
+            self.assertIn(
+                "Keep this instruction.", migrated_protocol["protocol"]["instructions"]
+            )
+            migrated_context = tomllib.loads(
+                context_path.read_text(encoding="utf-8")
+            )
+            self.assertEqual(migrated_context["mcp_rules_version"], 2)
+            self.assertEqual(migrated_context["curation"]["disabled_rule_ids"], [])
+            self.assertEqual(migrated_context["curation"]["overrides"], [])
+            self.assertEqual(
+                [item["id"] for item in migrated_context["curation"]["rules"]],
+                ["curated-rule:sales:approved"],
+            )
+            self.assertNotIn(
+                "business-rule:sales:legacy-inferred",
+                {item["id"] for item in migrated_context["rules"]},
+            )
 
     def test_cli_can_generate_one_dashboard_scope(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -391,7 +472,7 @@ Use the approved posting date.
             write_knowledge(root)
             orphan = root / "mcp_rules" / "dashboards" / "sales" / "renamed.toml"
             orphan.parent.mkdir(parents=True)
-            orphan.write_text("mcp_rules_version = 1\n", encoding="utf-8")
+            orphan.write_text("mcp_rules_version = 2\n", encoding="utf-8")
 
             result = self.run_generator(root)
 
@@ -446,7 +527,7 @@ Use the approved posting date.
             generated = self.run_generator(root)
             self.assertEqual(generated.returncode, 0, generated.stderr)
             path = root / "mcp_rules" / "workbooks" / "sales.toml"
-            malformed = 'mcp_rules_version = 1\n[scope\nid = "broken"\n'
+            malformed = 'mcp_rules_version = 2\n[scope\nid = "broken"\n'
             path.write_text(malformed, encoding="utf-8")
 
             result = self.run_generator(root)

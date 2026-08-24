@@ -29,16 +29,21 @@ ENTITY_DIRECTORIES = {
 
 INDEX_SECTIONS = (
     ("dashboard", "Dashboards"),
-    ("datasource", "Data Sources"),
-    ("business_rule", "Business Rules"),
-    ("visual", "Visuals"),
     ("metric", "Metrics"),
     ("calculation", "Calculations"),
-    ("filter", "Filters"),
     ("field", "Fields"),
+    ("filter", "Filters"),
+    ("datasource", "Data Sources"),
+    ("visual", "Visuals"),
+    ("business_rule", "Business Rules"),
 )
 
-CHIP_INDEX_TYPES = {"metric", "calculation", "filter", "field"}
+SEMANTIC_CATALOG_SECTIONS = (
+    ("metric", "Metrics"),
+    ("calculation", "Calculations"),
+    ("field", "Fields"),
+    ("filter", "Filters"),
+)
 
 PILL_STYLES = {
     "metric": {
@@ -75,8 +80,16 @@ SUMMARY_CARD_STYLES = {
     "filter": ("#0891B2", "#A5F3FC"),
     "parameter": ("#DB2777", "#FBCFE8"),
     "metric": ("#D97706", "#FDE68A"),
-    "inferred-rule": ("#9333EA", "#E9D5FF"),
     "business-rule": ("#B45309", "#FDE68A"),
+}
+
+RELATIONSHIP_SECTION_TITLES = {
+    "metric": "Dependencies",
+    "calculation": "Dependencies",
+    "field": "Origin",
+    "filter": "Filtered fields",
+    "datasource": "Related entities",
+    "business_rule": "Related entities",
 }
 
 
@@ -114,8 +127,8 @@ def _read_source_documents(root: Path) -> list[dict[str, Any]]:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise KnowledgeError(f"invalid knowledge source {path}: {exc}") from exc
-        if not isinstance(payload, dict) or payload.get("schema_version") != 2:
-            raise KnowledgeError(f"knowledge source must use schema_version 2: {path}")
+        if not isinstance(payload, dict) or payload.get("schema_version") != 3:
+            raise KnowledgeError(f"unsupported knowledge source: {path}")
         documents.append(payload)
     if not documents:
         raise KnowledgeError(f"no JSON knowledge sources found in {source_dir}")
@@ -308,7 +321,7 @@ def load_knowledge(root: Path) -> dict[str, Any]:
         identity = (str(item["from"]), str(item["type"]), str(item["to"]))
         unique_relations.setdefault(identity, item)
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "sources": sources,
         "entities": sorted(entities.values(), key=lambda item: str(item["id"])),
         "relations": sorted(
@@ -474,34 +487,117 @@ def _pill_html(
     )
 
 
-def _append_dashboard_cards(
+def _append_dashboard_list(
     lines: list[str], markdown_root: Path, dashboards: list[dict[str, Any]]
 ) -> None:
-    lines.append("<table>")
-    for offset in range(0, len(dashboards), 2):
-        lines.append("  <tr>")
-        for dashboard in dashboards[offset : offset + 2]:
-            href, label = _index_href(markdown_root, dashboard)
-            lines.append(
-                '    <td align="center" width="50%">'
-                f'<a href="{html.escape(href, quote=True)}"><strong>'
-                f"{html.escape(label)}</strong></a><br><sub>Dashboard</sub></td>"
-            )
-        if len(dashboards[offset : offset + 2]) == 1:
-            lines.append('    <td width="50%"></td>')
-        lines.append("  </tr>")
-    lines.append("</table>")
+    for dashboard in dashboards:
+        href, label = _index_href(markdown_root, dashboard)
+        lines.append(f"- [{label}]({href})")
 
 
-def _append_index_chips(
-    lines: list[str], markdown_root: Path, matching: list[dict[str, Any]]
+def _append_catalog_table(
+    lines: list[str],
+    markdown_root: Path,
+    entity_type: str,
+    title: str,
+    matching: list[dict[str, Any]],
+    entities: dict[str, dict[str, Any]],
+    incoming: dict[str, list[dict[str, Any]]],
 ) -> None:
-    chips: list[str] = []
+    usage_order = {"direct": 0, "dependency": 1, "unused": 2}
+
+    def usage_for(entity: dict[str, Any]) -> tuple[str, list[str]]:
+        usage = entity.get("attributes", {}).get("usage", {})
+        status = str(usage.get("status") or "unused")
+        related = [str(item) for item in usage.get("related_visual_ids") or []]
+        if entity_type == "filter":
+            related = sorted(
+                {
+                    str(relation["from"])
+                    for relation in incoming.get(str(entity["id"]), [])
+                    if relation["from"] in entities
+                    and entities[relation["from"]]["type"] == "visual"
+                }
+            )
+            status = "direct" if related else "unused"
+        return status, related
+
+    matching = sorted(
+        matching,
+        key=lambda entity: (
+            usage_order.get(
+                usage_for(entity)[0],
+                3,
+            ),
+            str(entity["name"]).casefold(),
+            str(entity["id"]),
+        ),
+    )
+    counts = {"direct": 0, "dependency": 0, "unused": 0}
+    for entity in matching:
+        status, _ = usage_for(entity)
+        counts[status] = counts.get(status, 0) + 1
+    lines.extend(
+        [
+            f'<section data-catalog-type="{entity_type}" style="min-width: 300px; '
+            'border: 1px solid #E2E8F0; border-radius: 12px; padding: 12px;">',
+            f'<h3 style="margin-top: 0;">{html.escape(title)}</h3>',
+            (
+                f'<p style="color: #475569; font-size: 0.9em;">Complete inventory: '
+                f'<strong>{len(matching)}</strong> total — <strong>{counts["direct"]}</strong> '
+                f'direct, <strong>{counts["dependency"]}</strong> dependencies, '
+                f'<strong>{counts["unused"]}</strong> unused.</p>'
+            ),
+            '<table style="width: 100%; border-collapse: collapse;">',
+            "<thead><tr><th>Name</th><th>Usage</th><th>Visuals</th></tr></thead>",
+            "<tbody>",
+        ]
+    )
+    labels = {"direct": "Direct", "dependency": "Dependency", "unused": "Unused"}
     for entity in matching:
         href, label = _index_href(markdown_root, entity)
-        chips.append(_pill_html(label, str(entity["type"]), href=href))
-    for offset in range(0, len(chips), 8):
-        lines.append(" ".join(chips[offset : offset + 8]))
+        status, related = usage_for(entity)
+        status_label = labels.get(status, status.title())
+        name = _pill_html(label, str(entity["type"]), href=href)
+        lines.append(
+            f"<tr><td>{name}</td><td>{status_label}</td>"
+            f'<td align="right">{len(related)}</td></tr>'
+        )
+    lines.extend(["</tbody>", "</table>", "</section>"])
+
+
+def _append_semantic_catalogs(
+    lines: list[str], markdown_root: Path, model: dict[str, Any]
+) -> None:
+    entities = {str(entity["id"]): entity for entity in model["entities"]}
+    _, incoming = _relation_index(model)
+    lines.extend(
+        [
+            "",
+            "## Semantic catalog",
+            "",
+            '<div data-semantic-catalogs="side-by-side" style="overflow-x: auto;">',
+            '<div style="display: grid; grid-template-columns: repeat(4, minmax(300px, 1fr)); '
+            'gap: 12px; min-width: 1248px; align-items: start;">',
+        ]
+    )
+    for entity_type, title in SEMANTIC_CATALOG_SECTIONS:
+        matching = [
+            entity
+            for entity in model["entities"]
+            if entity["type"] == entity_type
+            and (entity_type != "field" or _is_human_field(entity))
+        ]
+        _append_catalog_table(
+            lines,
+            markdown_root,
+            entity_type,
+            title,
+            matching,
+            entities,
+            incoming,
+        )
+    lines.extend(["</div>", "</div>"])
 
 
 def _append_grouped_visuals(
@@ -566,7 +662,13 @@ def _render_index(
         "",
         "Start with a Dashboard, or navigate directly to any entity in this workbook.",
     ]
+    catalog_rendered = False
     for entity_type, title in INDEX_SECTIONS:
+        if entity_type in {item[0] for item in SEMANTIC_CATALOG_SECTIONS}:
+            if not catalog_rendered:
+                _append_semantic_catalogs(lines, markdown_root, model)
+                catalog_rendered = True
+            continue
         matching = sorted(
             (
                 entity
@@ -578,21 +680,14 @@ def _render_index(
         )
         if entity_type == "business_rule" and not matching:
             continue
-        if entity_type == "business_rule" and all(
-            item.get("attributes", {}).get("semantic_status") == "inferred"
-            for item in matching
-        ):
-            title = "Inferred Rules"
         lines.extend(["", f"## {title}", ""])
         if not matching:
             lines.append("No entities.")
             continue
         if entity_type == "dashboard":
-            _append_dashboard_cards(lines, markdown_root, matching)
+            _append_dashboard_list(lines, markdown_root, matching)
         elif entity_type == "visual":
             _append_grouped_visuals(lines, markdown_root, model, matching)
-        elif entity_type in CHIP_INDEX_TYPES:
-            _append_index_chips(lines, markdown_root, matching)
         else:
             for entity in matching:
                 relative = _page_path(markdown_root, entity).relative_to(markdown_root)
@@ -841,15 +936,7 @@ def _append_summary(
         )
         for entity_type in ENTITY_DIRECTORIES
     }
-    inferred_rule_count = sum(
-        1
-        for entity_id in scope
-        if entity_id in entities
-        and entities[entity_id]["type"] == "business_rule"
-        and entities[entity_id].get("attributes", {}).get("semantic_status")
-        == "inferred"
-    )
-    approved_rule_count = counts["business_rule"] - inferred_rule_count
+    approved_rule_count = counts["business_rule"]
     cards = [
         ("datasource", "Data Sources", counts["datasource"]),
         ("visual", "Visuals", counts["visual"]),
@@ -859,8 +946,6 @@ def _append_summary(
         ("parameter", "Parameters", len(parameters)),
         ("metric", "Metrics", counts["metric"]),
     ]
-    if inferred_rule_count:
-        cards.append(("inferred-rule", "Inferred Rules", inferred_rule_count))
     if approved_rule_count:
         cards.append(("business-rule", "Business Rules", approved_rule_count))
     lines.extend(
@@ -901,47 +986,6 @@ def _append_dashboard_header(lines: list[str], dashboard: dict[str, Any]) -> Non
             lines.extend(["", f"{label}: {manual[key]}"])
 
 
-def _append_dashboard_rules(
-    lines: list[str],
-    dashboard: dict[str, Any],
-    markdown_root: Path,
-    entities: dict[str, dict[str, Any]],
-    outgoing: dict[str, list[dict[str, Any]]],
-) -> None:
-    scope = _reachable_entities([str(dashboard["id"])], outgoing)
-    rules = _sorted_entities(
-        {
-            entity_id
-            for entity_id in scope
-            if entity_id in entities
-            and entities[entity_id]["type"] == "business_rule"
-            and entities[entity_id].get("attributes", {}).get("semantic_status")
-            == "inferred"
-        },
-        entities,
-    )
-    if not rules:
-        return
-    lines.extend(
-        [
-            "",
-            "## Inferred Rules",
-            "",
-            "> Automatically inferred from Tableau logic. Verify before treating these as approved business definitions.",
-            "",
-        ]
-    )
-    for rule in rules:
-        attributes = rule.get("attributes", {})
-        statement = attributes.get("statement") or "No statement generated."
-        confidence = attributes.get("confidence") or "unknown"
-        lines.append(
-            f"- {_entity_link(markdown_root, dashboard, rule)} — "
-            f"{_underline_field_mentions(str(statement), attributes)} "
-            f"({confidence} confidence)"
-        )
-
-
 def _append_dashboard_visuals(
     lines: list[str],
     dashboard: dict[str, Any],
@@ -954,19 +998,16 @@ def _append_dashboard_visuals(
     if not visuals:
         lines.append("No visuals identified.")
         return
+    lines.extend(
+        [
+            "| Visual | Metrics | Calculations | Filters | Fields |",
+            "|---|---|---|---|---|",
+        ]
+    )
     for number, visual in enumerate(visuals, start=1):
-        if number > 1:
-            lines.append("")
         contents = _visual_contents(str(visual["id"]), entities, outgoing)
-        lines.append(
-            f"### {number}. {_entity_link(markdown_root, dashboard, visual)}"
-        )
-        for label, entity_type in (
-            ("Metrics", "metric"),
-            ("Calculations", "calculation"),
-            ("Filters", "filter"),
-            ("Fields", "field"),
-        ):
+        cells = [f"{number}. {_entity_link(markdown_root, dashboard, visual)}"]
+        for entity_type in ("metric", "calculation", "filter", "field"):
             items = contents[entity_type]
             if entity_type == "field":
                 items = sorted(
@@ -978,7 +1019,8 @@ def _append_dashboard_visuals(
             pills = " ".join(
                 _entity_link(markdown_root, dashboard, item) for item in items
             )
-            lines.extend(["", f"**{label}:** {pills or 'None identified'}"])
+            cells.append(pills or "—")
+        lines.append(f"| {' | '.join(cells)} |")
 
 
 def _dashboard_visuals(
@@ -1252,67 +1294,6 @@ def _append_calculation_formula(
     lines.extend(["", "## Formula", "", f"<pre><code>{''.join(rendered)}</code></pre>"])
 
 
-def _append_inferred_rule(
-    lines: list[str],
-    rule: dict[str, Any],
-    markdown_root: Path,
-    entities: dict[str, dict[str, Any]],
-) -> None:
-    attributes = rule.get("attributes", {})
-    if attributes.get("semantic_status") != "inferred":
-        return
-    lines.extend(
-        [
-            "",
-            "## Inferred rule",
-            "",
-            "> Automatically inferred from Tableau logic. Verify before treating this as an approved business definition.",
-            "",
-            _underline_field_mentions(
-                str(attributes.get("statement") or "No statement generated."),
-                attributes,
-            ),
-            "",
-            f"Confidence: {attributes.get('confidence') or 'unknown'}",
-            "",
-            f"Rule kind: {str(attributes.get('rule_kind') or 'unknown').replace('_', ' ')}",
-            "",
-            "## Evidence",
-            "",
-        ]
-    )
-    calculation_ids = attributes.get("evidence_calculation_ids") or []
-    for calculation_id in calculation_ids:
-        calculation = entities.get(str(calculation_id))
-        if calculation is not None:
-            lines.append(
-                f"- Implemented by {_entity_link(markdown_root, rule, calculation)}"
-            )
-    formula = attributes.get("formula_tableau")
-    if formula:
-        lines.extend(["", "```text", str(formula), "```"])
-
-
-def _underline_field_mentions(statement: str, attributes: dict[str, Any]) -> str:
-    mentions = sorted(
-        {
-            str(mention)
-            for mention in attributes.get("field_mentions", [])
-            if str(mention)
-        },
-        key=lambda value: (-len(value), value.casefold()),
-    )
-    if not mentions:
-        return statement
-    pattern = re.compile("|".join(re.escape(mention) for mention in mentions))
-    return pattern.sub(
-        lambda match: _pill_html(
-            match.group(0), "field", underline=True
-        ),
-        statement,
-    )
-
-
 def _append_standard_sections(
     lines: list[str],
     entity: dict[str, Any],
@@ -1321,17 +1302,42 @@ def _append_standard_sections(
     outgoing: dict[str, list[dict[str, Any]]],
     incoming: dict[str, list[dict[str, Any]]],
 ) -> None:
-    lines.extend(["", "## Automatic metadata", ""])
-    automatic = {
-        "id": entity["id"],
-        "type": entity["type"],
-        "provenance": entity.get("provenance", {}),
-        "attributes": entity.get("attributes", {}),
-    }
-    lines.extend(["```yaml", yaml.safe_dump(automatic, sort_keys=True).rstrip(), "```"])
+    attributes = entity.get("attributes", {})
+    provenance = entity.get("provenance", {})
+    detail_rows = [
+        ("Type", str(entity["type"]).replace("_", " ").title()),
+        ("Technical ID", str(entity["id"])),
+    ]
+    if provenance.get("source_id"):
+        detail_rows.append(("Source", str(provenance["source_id"])))
+    for label, key in (
+        ("Field type", "field_type"),
+        ("Role", "role"),
+        ("Data type", "datatype"),
+        ("Classification", "classification"),
+        ("Calculation scope", "calculation_scope"),
+    ):
+        if attributes.get(key) is not None:
+            detail_rows.append((label, str(attributes[key])))
+    usage = attributes.get("usage") or {}
+    if usage:
+        labels = {"direct": "Direct", "dependency": "Dependency", "unused": "Unused"}
+        status = str(usage.get("status") or "unused")
+        detail_rows.extend(
+            [
+                ("Usage", labels.get(status, status.title())),
+                ("Related visuals", str(len(usage.get("related_visual_ids") or []))),
+            ]
+        )
+    lines.extend(["", "## Details", "", "| Property | Value |", "|---|---|"])
+    lines.extend(
+        f"| {_table_cell(label)} | {_table_cell(value)} |"
+        for label, value in detail_rows
+    )
     relations = outgoing.get(str(entity["id"]), [])
-    if relations:
-        lines.extend(["", "## Relationships", ""])
+    relationship_title = RELATIONSHIP_SECTION_TITLES.get(str(entity["type"]))
+    if relations and relationship_title:
+        lines.extend(["", f"## {relationship_title}", ""])
         for relation in relations:
             target = entities[relation["to"]]
             lines.append(
@@ -1352,7 +1358,17 @@ def _append_standard_sections(
     if manual or manual_body:
         lines.extend(["", "## Human context", ""])
         if manual:
-            lines.extend(["```yaml", yaml.safe_dump(manual, sort_keys=True).rstrip(), "```", ""])
+            visible_manual = {
+                key: value
+                for key, value in manual.items()
+                if key not in {"id", "type", "relations"} and not key.endswith("_ids")
+            }
+            if visible_manual:
+                lines.extend(["| Property | Value |", "|---|---|"])
+                for key, value in visible_manual.items():
+                    label = key.replace("_", " ").title()
+                    lines.append(f"| {_table_cell(label)} | {_table_cell(value)} |")
+                lines.append("")
         if manual_body:
             lines.append(manual_body)
 
@@ -1380,9 +1396,6 @@ def _render_workbook_pages(
             _render_dashboard_layout(
                 lines, entity, markdown_root, entities, outgoing
             )
-            _append_dashboard_rules(
-                lines, entity, markdown_root, entities, outgoing
-            )
             _append_dashboard_visuals(
                 lines, entity, markdown_root, entities, outgoing
             )
@@ -1394,8 +1407,6 @@ def _render_workbook_pages(
             _append_calculation_formula(
                 lines, entity, markdown_root, entities, outgoing
             )
-        elif entity["type"] == "business_rule":
-            _append_inferred_rule(lines, entity, markdown_root, entities)
         _append_standard_sections(
             lines, entity, markdown_root, entities, outgoing, incoming
         )

@@ -136,8 +136,65 @@ class TableauKnowledgeCliTests(unittest.TestCase):
                 generated, [Path("sources/tableau/superstore.json")]
             )
             payload = json.loads((output / generated[0]).read_text(encoding="utf-8"))
-            self.assertEqual(payload["schema_version"], 2)
+            self.assertEqual(payload["schema_version"], 3)
             self.assertEqual(payload["source_type"], "tableau")
+
+    def test_extracts_complete_catalog_and_classifies_visual_usage(self) -> None:
+        workbook = """\
+        <workbook name="Complete Catalog">
+          <datasources><datasource name="source" caption="Orders">
+            <column name="[Sales]" caption="Sales" datatype="real" role="measure" />
+            <column name="[Profit]" caption="Profit" datatype="real" role="measure" />
+            <column name="[Unused Amount]" caption="Unused Amount" datatype="real" role="measure" />
+            <column name="[Profit Ratio]" caption="Profit Ratio" datatype="real" role="measure">
+              <calculation formula="[Profit] / [Sales]" />
+            </column>
+            <column name="[Unused Calculation]" caption="Unused Calculation" datatype="real" role="measure">
+              <calculation formula="[Unused Amount] * 2" />
+            </column>
+          </datasource></datasources>
+          <worksheets><worksheet name="KPI"><table><view>
+            <text column="[source].[Profit Ratio]" />
+          </view></table></worksheet></worksheets>
+        </workbook>
+        """
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "complete-catalog.twb"
+            output = root / "knowledge"
+            source.write_text(textwrap.dedent(workbook), encoding="utf-8")
+
+            result = self.run_extractor(source, output)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(
+                tableau_source(output, "complete-catalog").read_text(encoding="utf-8")
+            )
+            entities = {item["id"]: item for item in payload["entities"]}
+            self.assertIn("field:complete-catalog:unused-amount", entities)
+            self.assertIn("calculation:complete-catalog:unused-calculation", entities)
+            self.assertIn("metric:complete-catalog:unused-amount", entities)
+            visual_id = "visual:complete-catalog:kpi"
+            self.assertEqual(
+                entities["calculation:complete-catalog:profit-ratio"]["attributes"]["usage"],
+                {
+                    "status": "direct",
+                    "direct_visual_ids": [visual_id],
+                    "related_visual_ids": [visual_id],
+                },
+            )
+            self.assertEqual(
+                entities["field:complete-catalog:profit"]["attributes"]["usage"],
+                {
+                    "status": "dependency",
+                    "direct_visual_ids": [],
+                    "related_visual_ids": [visual_id],
+                },
+            )
+            self.assertEqual(
+                entities["metric:complete-catalog:unused-amount"]["attributes"]["usage"]["status"],
+                "unused",
+            )
 
     def test_normalizes_tableau_objects_and_semantic_relations(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -211,7 +268,7 @@ class TableauKnowledgeCliTests(unittest.TestCase):
             }
             self.assertEqual(displayed_names, {"Sales"})
 
-    def test_infers_traceable_rules_for_displayed_conditional_metrics(self) -> None:
+    def test_does_not_generate_business_rules_from_calculations(self) -> None:
         workbook = """\
         <workbook name="Rule Inference">
           <datasources><datasource name="source" caption="Orders">
@@ -256,66 +313,8 @@ class TableauKnowledgeCliTests(unittest.TestCase):
             payload = json.loads(
                 tableau_source(output, "rule-inference").read_text(encoding="utf-8")
             )
-            entities = {item["id"]: item for item in payload["entities"]}
-            rules = [item for item in entities.values() if item["type"] == "business_rule"]
-            self.assertEqual(
-                {item["id"] for item in rules},
-                {
-                    "business-rule:rule-inference:customers-ytd-inferred",
-                    "business-rule:rule-inference:positive-profit-inferred",
-                },
-            )
-            rule = entities["business-rule:rule-inference:customers-ytd-inferred"]
-            self.assertEqual(
-                rule["id"], "business-rule:rule-inference:customers-ytd-inferred"
-            )
-            self.assertEqual(rule["attributes"]["semantic_status"], "inferred")
-            self.assertEqual(rule["attributes"]["confidence"], "high")
-            self.assertEqual(rule["attributes"]["rule_kind"], "time_window")
-            self.assertIn("counts distinct Customer ID", rule["attributes"]["statement"])
-            self.assertIn("Order Date", rule["attributes"]["statement"])
-            self.assertEqual(
-                rule["attributes"]["field_mentions"],
-                ["Customer ID", "Customers YTD", "Order Date"],
-            )
-            self.assertEqual(
-                rule["attributes"]["evidence_calculation_ids"],
-                ["calculation:rule-inference:customers-ytd"],
-            )
-            relation_keys = {
-                (item["from"], item["type"], item["to"])
-                for item in payload["relations"]
-            }
-            self.assertIn(
-                (
-                    "metric:rule-inference:customers-ytd",
-                    "affected_by",
-                    rule["id"],
-                ),
-                relation_keys,
-            )
-            self.assertIn(
-                (
-                    rule["id"],
-                    "implemented_by",
-                    "calculation:rule-inference:customers-ytd",
-                ),
-                relation_keys,
-            )
-            self.assertNotIn(
-                "business-rule:rule-inference:customers-sign-inferred", entities
-            )
-            self.assertNotIn(
-                "business-rule:rule-inference:region-selector-inferred", entities
-            )
-            self.assertNotIn(
-                "business-rule:rule-inference:customers-delta-inferred", entities
-            )
-            self.assertEqual(
-                entities[
-                    "business-rule:rule-inference:positive-profit-inferred"
-                ]["attributes"]["statement"],
-                "Positive Profit applies SUM(Profit) only when SUM(Profit) > 0.",
+            self.assertFalse(
+                any(item["type"] == "business_rule" for item in payload["entities"])
             )
 
     def test_reuses_filters_and_ignores_actions_and_dummy_fields(self) -> None:
@@ -709,7 +708,7 @@ class TableauKnowledgeCliTests(unittest.TestCase):
             legacy_path.write_text(
                 json.dumps(
                     {
-                        "schema_version": 2,
+                        "schema_version": 3,
                         "source_type": "tableau",
                         "sources": [
                             {
