@@ -86,6 +86,22 @@ def write_knowledge(root: Path) -> None:
                 },
             },
             {
+                "id": "calculation:sales:displayed-margin",
+                "type": "calculation",
+                "name": "Displayed Margin",
+                "provenance": {"source_id": "tableau-workbook:sales"},
+                "attributes": {
+                    "formula_display": "[Revenue] / 100",
+                    "formula_tableau": "[Revenue] / 100",
+                    "classification": "Row-level calculation",
+                    "usage": {
+                        "status": "direct",
+                        "direct_visual_ids": ["visual:sales:shared-kpi"],
+                        "related_visual_ids": ["visual:sales:shared-kpi"],
+                    },
+                },
+            },
+            {
                 "id": "field:sales:region",
                 "type": "field",
                 "name": "Região \"Norte\"",
@@ -145,6 +161,7 @@ def write_knowledge(root: Path) -> None:
             {"from": "dashboard:sales:regional", "type": "contains", "to": "visual:sales:shared-kpi"},
             {"from": "dashboard:sales:regional", "type": "contains", "to": "visual:sales:regional-map"},
             {"from": "visual:sales:shared-kpi", "type": "displays", "to": "metric:sales:revenue"},
+            {"from": "visual:sales:shared-kpi", "type": "uses", "to": "calculation:sales:displayed-margin"},
             {"from": "metric:sales:revenue", "type": "calculated_by", "to": "calculation:sales:eligible-revenue"},
             {"from": "visual:sales:regional-map", "type": "uses", "to": "field:sales:region"},
             {"from": "visual:sales:regional-map", "type": "uses", "to": "field:sales:show-region"},
@@ -183,6 +200,10 @@ class McpRulesGeneratorCliTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(
+                "[mcp_rules_generator] Generating workbook: Sales",
+                result.stderr,
+            )
             workbook_path = root / "mcp_rules" / "workbooks" / "sales.toml"
             executive_path = (
                 root
@@ -211,6 +232,20 @@ class McpRulesGeneratorCliTests(unittest.TestCase):
             )
             self.assertEqual(
                 executive["metrics"][0]["formulas"], ["SUM([Revenue])"]
+            )
+            self.assertEqual(
+                [item["id"] for item in executive["calculations"]],
+                [
+                    "calculation:sales:displayed-margin",
+                    "calculation:sales:eligible-revenue",
+                ],
+            )
+            self.assertEqual(
+                executive["calculations"][0]["formula"], "[Revenue] / 100"
+            )
+            self.assertEqual(
+                executive["calculations"][0]["classification"],
+                "Row-level calculation",
             )
             self.assertEqual(executive["dimensions"], [])
             self.assertEqual(

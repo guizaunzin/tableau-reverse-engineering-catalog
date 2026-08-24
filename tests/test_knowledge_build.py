@@ -552,6 +552,8 @@ description: Revenue is recognized after approval.
         )
         self.assertIn("[Inventory](workbooks/inventory/README.md)", global_index)
         self.assertIn("[Sales](workbooks/sales/README.md)", global_index)
+        self.assertIn("[knowledge_build] Rendering workbook: Inventory", result.stderr)
+        self.assertIn("[knowledge_build] Rendering workbook: Sales", result.stderr)
         sales_index = (workbook_markdown(self.root) / "README.md").read_text(
             encoding="utf-8"
         )
